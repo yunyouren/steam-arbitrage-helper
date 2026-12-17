@@ -37,6 +37,9 @@ export interface WatchItem {
   name: string;
   appid: number;
   cost: number;
+  target_sell_price?: number | null;
+  stop_loss_price?: number | null;
+  icon_url?: string | null;
   cost_source?: string | null;
   cost_fetched_at?: string | null;
   cost_error?: string | null;

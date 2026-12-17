@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { applyDomesticBook, checkWatchRoutes, domesticTracking, listingFromBook, trackDomestic, applySkinportCost, scheduleRefresh, fromHoldings, quoteFile, checkTarget, applyQuote, mergeWatch, rankWatch, refreshBatch } from "./watch";
 import type { WatchBook } from "./csqaq";
+import { checkWatchPrices } from "./watch";
 import { LedgerItem, MarketPriceResult, WatchItem } from "../types";
 
 const rows = mergeWatch([], "Example Case\t78\nOther Case 75", "CNY", 730, 0.1);
@@ -22,6 +23,42 @@ it("merges a Steam link by app and currency, preserving history", () => {
 it("rejects an entire invalid paste without mutating stored items", () => {
   expect(() => mergeWatch(rows,"Example Case 12\nOther Case -1","CNY",730,0.1)).toThrow("第 2 行");
   expect(rows[0].cost).toBe(78);
+});
+
+it("opts into price-free names and links without changing existing costs or weakening strict entry", () => {
+  const link = "https://steamcommunity.com/market/listings/440/Key%20Name";
+  expect(() => mergeWatch([], "Revolution Case", "CNY", 730, 0.1)).toThrow();
+  const [existing, , box, key] = mergeWatch(quoted,
+    "Example Case\nRevolution Case\n" + link, "CNY", 730, 0.1, "手填", true);
+  expect(existing).toBe(quoted[0]);
+  expect(box).toMatchObject({ name: "Revolution Case", cost: 0, cost_source: "BUFF CSQAQ 跟踪" });
+  expect(key).toMatchObject({ name: "Key Name", appid: 440, cost: 0, cost_source: "Steam 盯盘" });
+  expect(() => mergeWatch([], "Revolution Case -1", "CNY", 730, 0.1, "手填", true)).toThrow();
+});
+
+it("preserves saved alerts and thumbnails when a manual price changes", () => {
+  const row = { ...quoted[0], target_sell_price: 120, stop_loss_price: 90, icon_url: "example-icon" };
+  expect(mergeWatch([row], "Example Case 80", "CNY", 730, 0.1)[0]).toMatchObject({
+    cost: 80, target_sell_price: 120, stop_loss_price: 90, icon_url: "example-icon", history: row.history,
+  });
+});
+
+it("fires inclusive Steam price alerts independently of costs, volume, and ratio alerts", () => {
+  const row = { ...quoted[0], cost: 0, cost_error: "No buy quote", target_sell_price: 115, stop_loss_price: 100 };
+  const matched = new Set<string>();
+  expect(checkWatchPrices(row, now + 600000, matched)).toEqual([]);
+  expect(checkWatchPrices({ ...row, error: "offline" }, now, matched)).toEqual([]);
+  expect(checkWatchPrices(row, now, matched)).toEqual([expect.stringContaining("已达目标出货价")]);
+  expect(matched.has(row.id + ":target_sell")).toBe(true);
+  expect(checkWatchPrices(row, now, matched)).toEqual([]);
+  const lower = applyQuote(row, { ...response(row, now + 1), lowest_price: 100, volume: null });
+  expect(checkWatchPrices(lower, now + 1, matched)).toEqual([expect.stringContaining("跌破预警价")]);
+  expect(matched.has(row.id + ":stop_loss")).toBe(true);
+  expect(checkWatchPrices(lower, now + 1, matched)).toEqual([]);
+  const higher = applyQuote(lower, response(row, now + 2));
+  expect(checkWatchPrices(higher, now + 2, matched)).toEqual([expect.stringContaining("已达目标出货价")]);
+  expect(checkWatchPrices({ ...higher, target_sell_price: null }, now + 2, matched)).toEqual([]);
+  expect(matched.size).toBe(0);
 });
 it("orders by fee-adjusted ratios and excludes stale and failed quotes", () => {
   expect(rankWatch(quoted, now).map(r => r.ratio)).toEqual([0.75,0.78]);

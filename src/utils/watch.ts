@@ -1,5 +1,5 @@
 import { LedgerItem, CurrencyCode, MarketPriceResult, WatchItem } from "../types";
-import { calcFromBuyerPrice, parseSteamMarketUrl } from "./steamFee";
+import { calcFromBuyerPrice, formatMoney, parseSteamMarketUrl } from "./steamFee";
 import type { WatchBook } from "./csqaq";
 import type { Offer } from "./market";
 import { isSteamWalletCost } from "./ledger";
@@ -70,24 +70,37 @@ export function listingFromBook(item: WatchItem, book: WatchBook, now: number): 
     volume: book.steam_volume, fetched_at: book.source_at, from_cache: false };
 }
 
-export function mergeWatch(items: WatchItem[], input: string, currency: CurrencyCode, appid: number, rate: number, source = "手填") {
+export function createWatchItem(name: string, currency: CurrencyCode, appid: number, rate: number): WatchItem {
+  return { id: crypto.randomUUID(), name, currency, appid, rate, cost: 0,
+    cost_source: appid === 730 && currency === "CNY" ? "BUFF CSQAQ 跟踪" : "Steam 盯盘",
+    history: [], error: null };
+}
+
+export function mergeWatch(items: WatchItem[], input: string, currency: CurrencyCode, appid: number, rate: number,
+  source = "手填", allowPriceless = false) {
   const result = [...items];
   const lines = input.trim().split(/\r?\n/);
   if (lines.length > 100) throw new Error("每次最多录入 100 行");
   lines.forEach((raw, i) => {
-    const match = raw.trim().match(/^(.+?)[\s，;；]+(\d+(?:\.\d{1,2})?)$/);
-    const name = match?.[1].trim() ?? "";
+    const line = raw.trim();
+    const match = line.match(/^(.+?)[\s，;；]+(\d+(?:\.\d{1,2})?)$/);
+    const priceless = allowPriceless && !match && !/[\s，;；]+[+-]?(?:\d|\.\d)[\d.eE+-]*$/.test(line);
+    const name = match?.[1].trim() ?? (priceless ? line : "");
     const parsed = parseSteamMarketUrl(name);
     const game = parsed?.appid ?? appid;
-    const cost = Number(match?.[2]);
+    const cost = priceless ? 0 : Number(match?.[2]);
     if (!name || (!parsed && name.includes("://")) || !Number.isInteger(game) || game < 1 ||
-        game > 4294967295 || !(cost > 0 && cost < 1e12)) {
+        game > 4294967295 || (!priceless && !(cost > 0 && cost < 1e12))) {
       throw new Error("第 " + (i + 1) + " 行有误，请填写市场链接或英文全名，空格后填写正数单价");
     }
     const hash = parsed?.marketHashName ?? name;
     const idx = result.findIndex(w => w.currency === currency && w.appid === game && w.name === hash);
-    if (idx >= 0) result[idx] = { ...result[idx], cost, rate, cost_source: source, cost_fetched_at: null, cost_error: null, watch_bid: null };
-    else result.push({ id: crypto.randomUUID(), currency, appid: game, name: hash, cost, rate, cost_source: source, history: [], error: null });
+    if (idx >= 0) {
+      if (!priceless) result[idx] = { ...result[idx], cost, rate, cost_source: source, cost_fetched_at: null, cost_error: null, watch_bid: null };
+    } else {
+      const item = createWatchItem(hash, currency, game, rate);
+      result.push(priceless ? item : { ...item, cost, cost_source: source });
+    }
   });
   return result;
 }
@@ -224,6 +237,32 @@ export function checkWatchRoutes(item: WatchItem, now: number, limit: number, mi
     return item.name + " · " + route + " · " + (ratio*10).toFixed(2) + " 折（" + (item.cost_source ?? "手填") + "）";
   };
   return [evaluate("listing", row.listingRatio), evaluate("bid", row.bidRatio)].filter((message): message is string => message !== null);
+}
+
+export const watchPriceAlerts = [
+  { field: "target_sell_price", key: "target_sell", label: "目标出货价", message: "已达目标出货价" },
+  { field: "stop_loss_price", key: "stop_loss", label: "止损预警价", message: "跌破预警价" },
+] as const;
+
+export function watchPriceHit(key: typeof watchPriceAlerts[number]["key"], price: number | undefined, threshold?: number | null) {
+  return price != null && Number.isFinite(price) && price > 0 &&
+    threshold != null && Number.isFinite(threshold) && threshold > 0 &&
+    (key === "target_sell" ? price >= threshold : price <= threshold);
+}
+
+export function checkWatchPrices(item: WatchItem, now: number, matched: Set<string>) {
+  const { last, listingFresh } = rankWatch([item], now)[0];
+  if (!listingFresh || !last) return [];
+  const alerts: string[] = [];
+  for (const { field, key, message } of watchPriceAlerts) {
+    const id = item.id + ":" + key;
+    if (!watchPriceHit(key, last.price, item[field])) matched.delete(id);
+    else if (!matched.has(id)) {
+      matched.add(id);
+      alerts.push(item.name + " · " + message + " · " + formatMoney(last.price, item.currency));
+    }
+  }
+  return alerts;
 }
 
 export function scheduleRefresh(deadline: number, refresh: () => void) {

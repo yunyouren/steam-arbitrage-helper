@@ -46,6 +46,12 @@ pub struct WatchItem {
     pub name: String,
     pub appid: u32,
     pub cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_sell_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_loss_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
     pub cost_source: Option<String>,
     pub cost_fetched_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,12 +279,23 @@ mod tests {
             r#"{"ledger":[],"currency":"CNY","target_discount":0.78}"#
         ).unwrap();
         assert!(state.watchlist.is_empty());
+        let legacy: WatchItem = serde_json::from_str(
+            r#"{"id":"a","currency":"USD","name":"Example","appid":730,"rate":0.1,"cost":78.0,"history":[]}"#
+        ).unwrap();
+        let json = serde_json::to_value(legacy).unwrap();
+        for key in ["target_sell_price", "stop_loss_price", "icon_url"] {
+            assert!(json.get(key).is_none());
+        }
         state.watchlist.push(WatchItem {
             id: "a".into(), currency: "USD".into(), name: "Example".into(),
             appid: 730, rate: 0.1, cost: 78.0, cost_source: None, cost_fetched_at: None, cost_error: None, watch_bid: None, error: None,
+            target_sell_price: Some(120.0), stop_loss_price: Some(90.0), icon_url: Some("example-icon".into()),
             history: vec![Quote {provider: None, time: "2026-01-01T00:00:00Z".into(), price: 115.0, volume: None}],
         });
         let restored: AppStateData = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(restored.watchlist[0].history[0].price, 115.0);
+        assert_eq!(restored.watchlist[0].target_sell_price, Some(120.0));
+        assert_eq!(restored.watchlist[0].stop_loss_price, Some(90.0));
+        assert_eq!(restored.watchlist[0].icon_url.as_deref(), Some("example-icon"));
     }
 }

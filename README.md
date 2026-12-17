@@ -9,7 +9,7 @@
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/yunyouren/steam-arbitrage-helper/releases/latest) 下载 `Steam-Arbitrage-Helper-v1.0.0-win-x64.exe`（或便携压缩包解压），双击即可运行，无需安装额外运行库（依赖 Windows 10/11 自带 WebView2）。
+前往 [GitHub Releases](https://github.com/yunyouren/steam-arbitrage-helper/releases/latest) 下载 `Steam-Arbitrage-Helper-v1.1.0-win-x64.exe`（或便携压缩包解压），双击即可运行，无需安装额外运行库（依赖 Windows 10/11 自带 WebView2）。
 
 ## 使用演示与分步上手引导
 
@@ -73,6 +73,7 @@
 
 - **挂刀排行与行情走势**：支持 CSQAQ（BUFF / 悠悠有品 × Steam）与 Skinport 挂刀折扣筛选、7/30/90/180 天历史走势对比，以及基于 Steam 官方 `pricehistory` 的断更自动补齐。
 - **第 7 天价格与折扣回测预测**：基于滚动历史窗口回测，输出第 7 天到期预估价与参考区间。
+- **自选监控与出货提醒（v1.1.0 升级）**：支持免填单价直接加自选、热门箱子一键添加、从我的 CS2 库存导入自选、单品 **目标出货价 / 止损预警价** 提醒、提示音与桌面通知，以及展开查看 Steam 官方 30/90/180 天历史走势与第 7 天预估。
 - **我的 CS2 库存网格与一键批量估价**：双分区 `/730/2` + `/730/16` 合并读取、Steam 仓库网格展示、批量估价汇总。
 - **7 天保护期台账与复盘**：总价/单价切换、保护期买入时间自动反推、`.ics` 解冻提醒、本地 JSON 备份与恢复。
 - **多语言与币种切换**：支持简体中文、繁體中文、English 以及 CNY / USD 独立分币种台账。

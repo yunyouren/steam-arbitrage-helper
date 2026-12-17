@@ -1,6 +1,6 @@
 [package]
 name = "steam-arbitrage-helper"
-version = "1.0.0"
+version = "1.1.0"
 rust-version = "1.89"
 description = "Lightweight Steam arbitrage calculator, 7-day cooldown tracker, risk analyzer, and Steam Chrome extension manager"
 authors = ["User"]

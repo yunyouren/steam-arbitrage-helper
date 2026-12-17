@@ -1,10 +1,17 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CurrencyCode, GAME_PRESETS, LedgerItem, MarketPriceResult, WatchItem } from "../types";
-import { scheduleRefresh, checkWatchRoutes, fromHoldings, quoteFile, mergeWatch, rankWatch, refreshBatch,
+import { scheduleRefresh, checkWatchRoutes, checkWatchPrices, watchPriceAlerts, watchPriceHit,
+  createWatchItem, fromHoldings, quoteFile, mergeWatch, rankWatch, refreshBatch,
   isSkinportCost, applySkinportCost, domesticTracking, trackDomestic, applyDomesticBook, listingFromBook, listingHistory, type DomesticPlatform, type WatchBasis } from "../utils/watch";
 import type { Offer } from "../utils/market";
-import { formatMoney } from "../utils/steamFee";
-import { fetchSteamMarketPrice, skinportPrices, csqaqStatus, csqaqQuotes, csqaqWatchBook } from "../utils/tauriBridge";
+import { calcFromBuyerPrice, formatMoney } from "../utils/steamFee";
+import { fetchSteamMarketPrice, skinportPrices, csqaqStatus, csqaqQuotes, csqaqWatchBook,
+  fetchSteamOfficialHistory, readMySteamInventory, type SteamOfficialHistory } from "../utils/tauriBridge";
+import { groupInventory, type InventoryAsset } from "../utils/steamImport";
+import { reduceForPlot, pathFor } from "../utils/csqaqHistory";
+import { forecastWeek } from "../utils/weekForecast";
+import { itemArt } from "../utils/itemArt";
+import { ItemThumbnail } from "./ItemPicture";
 
 interface Props {
   ledger: LedgerItem[];
@@ -22,8 +29,12 @@ const field = "bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-
 const button = "cursor-pointer rounded-md px-3 py-2 text-sm bg-slate-800 hover:bg-slate-700 disabled:opacity-40";
 const action = "cursor-pointer text-sky-300 hover:underline disabled:opacity-40";
 const stamp = (time: string) => new Date(time).toLocaleString("zh-CN", { hour12: false });
+const popularCases = ["Revolution Case", "Dreams & Nightmares Case", "Kilowatt Case",
+  "Recoil Case", "Fracture Case", "Snakebite Case"];
+const historyRanges = [30, 90, 180] as const;
+type HistoryDays = typeof historyRanges[number];
 
-function History({ item }: { item: WatchItem }) {
+function LocalHistory({ item }: { item: WatchItem }) {
   const points = listingHistory(item);
   if (points.length < 2) return <p className="p-4 text-slate-400">至少刷新成功两次后显示趋势。</p>;
   const prices = points.map(p => p.price);
@@ -31,7 +42,7 @@ function History({ item }: { item: WatchItem }) {
   const start = Date.parse(points[0].time);
   const duration = Date.parse(points[points.length - 1].time) - start;
   const coords = points.map(p => ({
-    x: 6 + 588 * (Date.parse(p.time) - start) / duration,
+    x: 6 + 588 * (Date.parse(p.time) - start) / Math.max(1, duration),
     y: high === low ? 45 : 84 - 78 * (p.price - low) / (high - low),
   }));
   const delta = (prices[prices.length - 1] / prices[0] - 1) * 100;
@@ -52,6 +63,82 @@ function History({ item }: { item: WatchItem }) {
   </div>;
 }
 
+function OfficialChart({ history, money }: { history: SteamOfficialHistory; money: (value: number) => string }) {
+  const points = history.price_points;
+  const priced = points.filter(p => p.value !== null);
+  if (!priced.length) return <p className="text-slate-400">这段时间暂无 Steam 官方成交价格。</p>;
+  const first = priced[0], last = priced[priced.length - 1];
+  const low = priced.reduce((min, p) => Math.min(min, p.value!), Infinity);
+  const high = priced.reduce((max, p) => Math.max(max, p.value!), -Infinity);
+  const x = (at: number) => 8 + 584 * (at - first.at) / Math.max(1, last.at - first.at);
+  const y = (value: number) => high === low ? 45 : 82 - 74 * (value - low) / (high - low);
+  const date = (at: number) => new Date(at).toLocaleDateString("zh-CN");
+  return <>
+    <div className="flex flex-wrap justify-between gap-2 text-slate-300">
+      <span>最低 {money(low)}</span><span>最高 {money(high)}</span>
+    </div>
+    <svg viewBox="0 0 600 90" preserveAspectRatio="none" className="h-32 w-full" role="img" aria-label="Steam 官方成交价格走势">
+      {[8,45,82].map(grid => <path key={grid} d={`M8 ${grid} H592`} stroke="#1e293b"/>)}
+      <path d={pathFor(reduceForPlot(points), x, y)} stroke="#38bdf8" strokeWidth="2" vectorEffect="non-scaling-stroke" fill="none"/>
+      {[first, last].map((p, i) => <circle key={i} cx={x(p.at)} cy={y(p.value!)} r="3" fill="#bae6fd"/>)}
+    </svg>
+    <div className="flex flex-wrap justify-between gap-2 text-slate-400">
+      <span>起点 {date(first.at)} · {money(first.value!)}</span>
+      <span>终点 {date(last.at)} · {money(last.value!)}</span>
+    </div>
+  </>;
+}
+
+function History({ item }: { item: WatchItem }) {
+  const [days, setDays] = useState<HistoryDays>(180);
+  const [histories, setHistories] = useState<Partial<Record<HistoryDays, SteamOfficialHistory>>>({});
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const history = histories[days];
+  const forecastHistory = histories[180] ?? history;
+  const result = useMemo(() => forecastHistory && forecastWeek(
+    { listing: forecastHistory.price_points, bid: [], volume: forecastHistory.volume_points }, Date.now(), "listing"),
+    [forecastHistory]);
+  const officialMoney = (data: SteamOfficialHistory, value: number) =>
+    data.currency_prefix + value.toFixed(2) + data.currency_suffix;
+
+  async function load() {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await fetchSteamOfficialHistory(item.appid, item.name, days);
+      setHistories(old => ({ ...old, [days]: data }));
+    } catch (err) { setError(String(err)); }
+    finally { setLoading(false); }
+  }
+
+  return <div className="border-t border-slate-800 bg-slate-950">
+    <LocalHistory item={item}/>
+    <section className="space-y-3 border-t border-slate-800 px-5 py-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="mr-auto text-sm font-semibold">Steam 官方历史走势与第 7 天预估</h3>
+        <select aria-label="Steam 官方历史时间范围" className={field} value={days} disabled={loading}
+          onChange={e => { setDays(Number(e.target.value) as HistoryDays); setError(""); }}>
+          {historyRanges.map(range => <option key={range} value={range}>{range}天</option>)}
+        </select>
+        <button className={button} disabled={loading} onClick={load}>
+          {loading ? "加载中…" : "加载 Steam 官方历史"}
+        </button>
+      </div>
+      {error && <p role="status" className="text-amber-300">{error}</p>}
+      {history && <OfficialChart history={history} money={value => officialMoney(history, value)}/>}
+      {forecastHistory && result && <div className="rounded-md bg-slate-900 px-3 py-2 text-slate-300">
+        {result.forecast ? <>
+          <strong className="text-sky-300">第 7 天预估 {officialMoney(forecastHistory, result.forecast.price)}</strong>
+          <span> · 区间 [{officialMoney(forecastHistory, result.forecast.low)}, {officialMoney(forecastHistory, result.forecast.high)}]</span>
+          <span> · 预计到手 {officialMoney(forecastHistory, calcFromBuyerPrice(result.forecast.price, item.rate).sellerReceives)}</span>
+        </> : <span>第 7 天暂无法预估 · {result.reason}</span>}
+        <span className="ml-2 text-slate-400">基于 {forecastHistory.days} 天官方历史</span>
+      </div>}
+    </section>
+  </div>;
+}
+
 export function WatchView({ items, currency, now, target, change, ledger, monitoring, setMonitoring, notify }: Props) {
   const [text, setText] = useState("");
   const [game, setGame] = useState(730);
@@ -68,16 +155,31 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
   const [minutes, setMinutes] = useState(10);
   const [nextAt, setNextAt] = useState(0);
   const [file, setFile] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [priceEditor, setPriceEditor] = useState("");
+  const [sound, setSound] = useState(false);
+  const [desktop, setDesktop] = useState(false);
+  const [requestingPermission, setRequestingPermission] = useState(false);
+  const audio = useRef<AudioContext | null>(null);
+  const alertOptions = useRef({ sound: false, desktop: false });
+  const importingInventory = useRef(false);
+  const inventoryDestination = useRef({ items, change });
   const matched = useRef(new Set<string>());
   const running = useRef(false);
   const stop = useRef(false);
   const mounted = useRef(true);
   const rulesValid = Number(limit) > 0 && Number.isInteger(Number(volume)) && Number(volume) >= 0;
-  useEffect(() => { matched.current.clear(); }, [limit, volume]);
+  const locked = busy || importing;
+  useEffect(() => { inventoryDestination.current = { items, change }; }, [items, change]);
   useEffect(() => {
-    if (!monitoring || busy || !nextAt || !items.length) return;
+    for (const id of matched.current) {
+      if (id.endsWith(":listing") || id.endsWith(":bid")) matched.current.delete(id);
+    }
+  }, [limit, volume]);
+  useEffect(() => {
+    if (!monitoring || locked || !nextAt || !items.length) return;
     return scheduleRefresh(nextAt, () => refresh(items));
-  }, [monitoring, busy, nextAt, items]);
+  }, [monitoring, locked, nextAt, items]);
   function pause() {
     stop.current = true;
     setMonitoring(false);
@@ -92,6 +194,104 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
       setEditing(false);
     }
     setMessage(`新增 ${added.length} 件，跳过 ${conflicts} 件费率冲突的饰品。仅添加尚未自选的未售持仓，不覆盖原成本。`);
+  }
+
+  async function importInventory() {
+    if (running.current || importingInventory.current) return;
+    importingInventory.current = true;
+    setImporting(true);
+    setMessage("正在读取 Steam CS2 库存…");
+    try {
+      let cursor: string | null = null;
+      const cursors = new Set<string | null>();
+      const assets: InventoryAsset[] = [];
+      let unreadable = 0;
+      do {
+        if (cursors.has(cursor)) throw new Error("Steam 返回了重复的库存分页，请重试");
+        cursors.add(cursor);
+        const page = await readMySteamInventory(cursor);
+        if (!mounted.current) return;
+        assets.push(...page.items);
+        unreadable += page.skipped;
+        cursor = page.next;
+      } while (cursor);
+      const eligible = new Map<string, string | null>();
+      for (const group of groupInventory(assets)) {
+        if (group.marketable || group.trade_protected) {
+          eligible.set(group.name, eligible.get(group.name) || group.icon_url || null);
+        }
+      }
+      const { items: currentItems, change: commitInventory } = inventoryDestination.current;
+      const watched = new Set(currentItems.filter(item => item.appid === 730 && item.currency === currency).map(item => item.name));
+      const added = [...eligible].filter(([name]) => !watched.has(name)).map(([name, icon_url]) => ({
+        ...createWatchItem(name, currency, 730, 0.1), icon_url,
+      }));
+      if (added.length) commitInventory([...currentItems, ...added]);
+      setMessage(`库存导入完成，新增 ${added.length} 种饰品，跳过 ${eligible.size - added.length} 种已自选饰品。` +
+        (unreadable ? `另有 ${unreadable} 件库存无法识别。` : "") +
+        (!eligible.size ? "未找到可上架或处于 7 天交易保护期的 CS2 饰品。" : ""));
+    } catch (err) {
+      if (mounted.current) setMessage("库存导入失败 · " + String(err));
+    } finally {
+      importingInventory.current = false;
+      if (mounted.current) setImporting(false);
+    }
+  }
+
+  async function toggleSound(enabled: boolean) {
+    if (!enabled) {
+      alertOptions.current.sound = false;
+      setSound(false);
+      return;
+    }
+    try {
+      const context = audio.current ??= new AudioContext();
+      await context.resume();
+      if (!mounted.current) return;
+      alertOptions.current.sound = true;
+      setSound(true);
+    } catch { setMessage("当前环境无法启用提示音。"); }
+  }
+
+  async function toggleDesktop(enabled: boolean) {
+    if (!enabled) {
+      alertOptions.current.desktop = false;
+      setDesktop(false);
+      return;
+    }
+    if (typeof Notification === "undefined") return;
+    setRequestingPermission(true);
+    try {
+      const permission = Notification.permission === "default"
+        ? await Notification.requestPermission() : Notification.permission;
+      if (!mounted.current) return;
+      alertOptions.current.desktop = permission === "granted";
+      setDesktop(alertOptions.current.desktop);
+      if (permission !== "granted") setMessage("未获得桌面通知权限。");
+    } catch { setMessage("当前环境无法启用桌面通知。"); }
+    finally { if (mounted.current) setRequestingPermission(false); }
+  }
+
+  function announceHits(hits: string[]) {
+    for (const hit of hits) notify("刷新时达标　" + hit);
+    if (!hits.length) return;
+    const context = audio.current;
+    if (alertOptions.current.sound && context?.state === "running") {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const start = context.currentTime;
+      oscillator.frequency.setValueAtTime(660, start);
+      oscillator.frequency.setValueAtTime(880, start + 0.08);
+      gain.gain.setValueAtTime(0.12, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start(start);
+      oscillator.stop(start + 0.25);
+    }
+    if (alertOptions.current.desktop && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try { new Notification("自选监控", { body: hits.join("\n") }); }
+      catch { /* The app's alert feed remains available if the host rejects desktop delivery. */ }
+    }
   }
 
   function readQuotes(input: HTMLInputElement) {
@@ -110,7 +310,15 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
     reader.onerror = () => setMessage("无法读取报价文件");
     reader.readAsText(selected);
   }
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stop.current = true;
+      if (audio.current) void audio.current.close().catch(() => {});
+      audio.current = null;
+    };
+  }, []);
   const ranked = rankWatch(items, now, basis);
   const meets = (r: number) => rulesValid && Number.isFinite(r) && r <= Number(limit);
   const visible = ranked.filter(row => (!only || meets(row.ratio)) &&
@@ -119,13 +327,48 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
 
   function add() {
     try {
-      const next = mergeWatch(items, text, currency, game, rate, file ? "文件报价" : "手填");
+      const next = mergeWatch(items, text, currency, game, rate, file ? "文件报价" : "手填", !file);
       setFile(false);
       change(next);
-      setMessage("已新增 " + (next.length-items.length) + " 件，同名同游戏的成本与费率已更新。请刷新行情。");
+      setMessage("已保存自选，新增 " + (next.length-items.length) + " 件。请刷新行情。");
       setText("");
       setEditing(false);
     } catch (e) { setMessage(String(e)); }
+  }
+
+  function removeItem(item: WatchItem) {
+    if (items.length === 1) pause();
+    for (const key of ["listing", "bid", "target_sell", "stop_loss"]) matched.current.delete(item.id + ":" + key);
+    change(items.filter(row => row.id !== item.id));
+    setRemove("");
+    setMessage("已移除 " + item.name);
+  }
+
+  function savePrices(event: React.FormEvent<HTMLFormElement>, item: WatchItem) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const price = (key: string) => {
+      const value = String(fields.get(key) ?? "").trim();
+      return value ? Number(value) : null;
+    };
+    const cost = price("cost");
+    const target_sell_price = price("target_sell_price");
+    const stop_loss_price = price("stop_loss_price");
+    if ([cost, target_sell_price, stop_loss_price].some(value =>
+      value !== null && (!Number.isFinite(value) || value <= 0 || value >= 1e12))) {
+      setMessage("请输入有效的正数价格，留空可清除提醒。");
+      return;
+    }
+    const next = { ...item, target_sell_price, stop_loss_price };
+    if (cost !== null && (cost !== item.cost || item.cost_source !== "手填")) {
+      Object.assign(next, { cost, cost_source: "手填", cost_fetched_at: null, cost_error: null, watch_bid: null });
+    }
+    for (const { field, key } of watchPriceAlerts) {
+      if ((item[field] ?? null) !== next[field]) matched.current.delete(item.id + ":" + key);
+    }
+    change(items.map(row => row.id === item.id ? next : row));
+    setPriceEditor("");
+    setMessage("已保存 " + item.name + " 的价格设置。");
   }
 
   function changeDomestic(item: WatchItem, platform: DomesticPlatform) {
@@ -138,7 +381,7 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
   }
 
   async function refresh(batch: WatchItem[]) {
-    if (running.current || !batch.length) return;
+    if (running.current || importingInventory.current || !batch.length) return;
     running.current = true;
     stop.current = false;
     setBusy(true);
@@ -197,10 +440,9 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
         limited = !domesticTracking(next) && !!next.error?.includes("429");
         const stamp = Date.now();
         hasUsableBid ||= Number.isFinite(rankWatch([next], stamp)[0].bidRatio);
-        if (rulesValid) {
-          for (const hit of checkWatchRoutes(next, stamp, Number(limit), Number(volume), matched.current))
-            notify("刷新时达标　" + hit);
-        }
+        const hits = checkWatchPrices(next, stamp, matched.current);
+        if (rulesValid) hits.push(...checkWatchRoutes(next, stamp, Number(limit), Number(volume), matched.current));
+        announceHits(hits);
       }, () => stop.current, async item => {
         if (!domesticTracking(item)) return item;
         const entry = available.get(item.name);
@@ -240,10 +482,10 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-xl font-bold">自选行情与排行 <span className="text-sm text-slate-400">{currency}</span></h2>
       <div className="flex gap-2">
-        <button disabled={busy} className={button} onClick={() => setEditing(!editing)}>{editing ? "收起录入" : "添加 / 批量改价"}</button>
+        <button disabled={locked} className={button} onClick={() => setEditing(!editing)}>{editing ? "收起录入" : "添加 / 批量改价"}</button>
         {busy ? <button className={button} onClick={pause}>停止刷新</button>
           : <button className="bg-sky-400 text-slate-950 font-semibold py-2 px-4 text-sm rounded-md cursor-pointer disabled:opacity-40"
-              disabled={!items.length} onClick={() => refresh(items)}>刷新全部 ({items.length})</button>}
+              disabled={locked || !items.length} onClick={() => refresh(items)}>刷新全部 ({items.length})</button>}
       </div>
     </header>
     <section className="rounded-lg border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm">
@@ -252,14 +494,27 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
         <select className={field} aria-label="刷新周期" disabled={monitoring || busy} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
           {[5,10,15,30,60].map(m => <option key={m} value={m}>每轮结束 {m} 分钟后</option>)}
         </select>
-        <button className={button} disabled={!monitoring && (busy || !items.length || !rulesValid)}
+        <button className={button} disabled={!monitoring && (locked || !items.length || !rulesValid)}
           onClick={() => {
             if (monitoring) return pause();
-            matched.current.clear();
+            for (const id of matched.current) {
+              if (id.endsWith(":listing") || id.endsWith(":bid")) matched.current.delete(id);
+            }
             setMonitoring(true);
             refresh(items);
           }}>{monitoring ? "停止监控" : "立即开始监控"}</button>
-        <button className={action+" ml-auto"} disabled={busy} onClick={importHoldings}>从台账添加持仓</button>
+        <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={sound} disabled={typeof AudioContext === "undefined"}
+            onChange={e => void toggleSound(e.target.checked)}/>提示音
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={desktop} disabled={requestingPermission || typeof Notification === "undefined"}
+            onChange={e => void toggleDesktop(e.target.checked)}/>桌面通知
+        </label>
+        <button className={action+" ml-auto"} disabled={locked} onClick={importHoldings}>从台账添加持仓</button>
+        <button className={action} disabled={locked} onClick={() => void importInventory()}>
+          {importing ? "正在导入库存…" : "从我的库存导入自选"}
+        </button>
       </div>
       <p className="mt-2 text-xs leading-5 text-slate-400">
         {monitoring && !busy && nextAt > 0 && <span className="text-sky-300">下次查询 {new Date(nextAt).toLocaleTimeString("zh-CN")}　</span>}
@@ -267,7 +522,23 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
       </p>
     </section>
     {editing && <div className="rounded-xl bg-slate-900 p-4 space-y-3">
-      <label className="block text-sm" htmlFor="watch-input">每行填写 Steam 市场链接或英文市场全名，空格或 Tab 后填写买入单价（{currency}）</label>
+      <div className="space-y-2">
+        <p className="text-sm text-slate-300">热门挂刀箱子一键添加</p>
+        <div className="flex flex-wrap gap-2">
+          {popularCases.map(name => {
+            const item = items.find(row => row.appid === 730 && row.currency === currency && row.name === name);
+            return <button key={name} type="button" aria-pressed={!!item} disabled={locked}
+              className={"rounded-full border px-3 py-1 text-xs disabled:opacity-40 " +
+                (item ? "border-sky-600 bg-sky-950 text-sky-200" : "border-slate-700 text-slate-300 hover:border-sky-600")}
+              onClick={() => {
+                if (item) return removeItem(item);
+                change([...items, createWatchItem(name, currency, 730, 0.1)]);
+                setMessage("已添加 " + name + "，请刷新行情。");
+              }}>{item ? "✓ " : "+ "}{name}</button>;
+          })}
+        </div>
+      </div>
+      <label className="block text-sm" htmlFor="watch-input">每行填写 Steam 市场链接或英文市场全名，可在空格或 Tab 后附买入单价（{currency}）。名称以空格加数字结尾时，请用市场链接。</label>
       <textarea id="watch-input" rows={3} className={field+" w-full font-mono"} value={text}
         onChange={e => { setText(e.target.value); setFile(false); }} placeholder={"Revolution Case  1.80\nFracture Case  2.35"}/>
       <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -281,7 +552,7 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
           {[0,0.05,0.1].map(r => <option key={r} value={r}>发行商费率 {r*100}%</option>)}
         </select>
         <span className="text-slate-400">链接自动识别游戏，整批使用所选费率</span>
-        <button className={button+" ml-auto"} disabled={busy || !text.trim()} onClick={add}>保存自选</button>
+        <button className={button+" ml-auto"} disabled={locked || !text.trim()} onClick={add}>保存自选</button>
       </div>
     </div>}
     {!rulesValid && <p className="text-amber-300 text-sm">请输入正数目标比例和非负整数成交量。</p>}
@@ -304,9 +575,14 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
         <tbody>{visible.map(({item,last,net,listingFresh,listingRatio,bid,bidNet,bidRatio,costStale}) => <React.Fragment key={item.id}>
           <tr className="border-t border-slate-800 hover:bg-slate-900/70">
             <td className="pl-4 py-4 text-left min-w-40 max-w-64 break-words">
-              <button className="font-semibold text-sm text-left cursor-pointer hover:text-sky-300" onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{item.name}</button>
-              <div className="mt-1 text-slate-400">{GAME_PRESETS.find(g => g.appid === item.appid)?.label ?? item.appid} · {item.rate * 100}%</div>
-              {item.error && <p className="mt-1 text-amber-300">{item.error}</p>}
+              <div className="flex items-center gap-2">
+                <ItemThumbnail source={itemArt(item.name, item.icon_url)}/>
+                <div className="min-w-0">
+                  <button className="font-semibold text-sm text-left cursor-pointer hover:text-sky-300" onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{item.name}</button>
+                  <div className="mt-1 text-slate-400">{GAME_PRESETS.find(g => g.appid === item.appid)?.label ?? item.appid} · {item.rate * 100}%</div>
+                  {item.error && <p className="mt-1 text-amber-300">{item.error}</p>}
+                </div>
+              </div>
             </td>
             <td className="px-2">{item.cost > 0 ? (costStale ? "上次 " : "") + money(item.cost) : "—"}
               <div className="text-[11px] text-slate-400">{isSkinportCost(item) ? "Skinport" : item.cost_source ?? "手填"}
@@ -317,10 +593,23 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
               <div>{listingFresh ? "" : "上次 "}{money(last.price)}</div>
               {listingFresh && <div>预计到手 {money(net)}</div>}
               <div className={meets(listingRatio) ? "text-emerald-300" : "text-slate-400"}>
-                {Number.isFinite(listingRatio) ? (listingRatio*10).toFixed(2) + " 折" : listingFresh ? "待核买价" : "报价已失效"}
+                {item.cost > 0 && net > 0 ? (item.cost / net * 10).toFixed(2) + " 折" : "待核买价"}
+                {(!listingFresh || costStale) && <span className="ml-1 whitespace-nowrap rounded bg-amber-950 px-1 text-[10px] text-amber-300">已过期 · 需刷新</span>}
               </div>
               <div className="text-[11px] text-slate-400">{stamp(last.time)}</div>
-            </> : "—"}</td>
+            </> : "—"}
+              <div className="mt-1 flex flex-wrap justify-end gap-1">
+                {watchPriceAlerts.map(({ field, key, label, message }) => {
+                  const threshold = item[field];
+                  if (threshold == null) return null;
+                  const hit = watchPriceHit(key, listingFresh ? last?.price : undefined, threshold);
+                  const color = hit ? (key === "target_sell" ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300")
+                    : "bg-slate-800 text-slate-300";
+                  return <button key={key} disabled={locked} className={color + " cursor-pointer rounded px-1.5 py-0.5 text-[10px]"}
+                    onClick={() => setPriceEditor(item.id)}>{hit ? message : label} {money(threshold)}</button>;
+                })}
+              </div>
+            </td>
             <td className="px-2 py-2">{bid ? <>
               <div>{money(bid.price)}</div><div>预计到手 {money(bidNet)}</div>
               <div className={meets(bidRatio) ? "text-emerald-300" : "text-slate-400"}>
@@ -329,29 +618,61 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
               <div className="text-[11px] text-slate-400">求购 {bid.quantity ?? "未知"} · {stamp(bid.source_at!)}</div>
             </> : <span className="text-slate-400">{domesticTracking(item) ? "暂无有效求购" : "—"}</span>}</td>
             <td className="px-2">{listingFresh ? last?.volume ?? "—" : "—"}</td>
-            <td className="p-2"><div className="flex flex-wrap justify-end gap-2">
-              {item.currency === "CNY" && item.appid === 730 && <select aria-label={item.name + " 跟踪平台"}
-                className={field} disabled={busy} value={domesticTracking(item) ?? ""}
-                onChange={e => changeDomestic(item, e.target.value as DomesticPlatform)}>
-                <option value="" disabled>选择跟踪平台</option>
-                <option value="BUFF">跟踪 BUFF</option><option value="悠悠有品">跟踪悠悠有品</option>
-              </select>}
+            <td className="p-2"><div className="flex flex-wrap justify-end gap-2 whitespace-nowrap">
+              <button disabled={locked} className={action} onClick={() => refresh([item])}>刷新</button>
               <button className={action} onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{expanded === item.id ? "收起":"走势"}</button>
-              <button disabled={busy} className={action} onClick={() => refresh([item])}>刷新</button>
-              <button disabled={busy} className={action} onClick={() => {
-                setFile(false); setText(item.name+" "+(item.cost > 0 ? item.cost : "")); setRate(item.rate); setGame(item.appid); setEditing(true);
-              }}>{domesticTracking(item) ? "改为手填" : "改价"}</button>
-              {remove === item.id ? <>
-                <button disabled={busy} className="text-rose-300 cursor-pointer" onClick={() => { if (items.length === 1) pause(); change(items.filter(i => i.id !== item.id)); setRemove(""); }}>确认移除及清空历史</button>
-                <button className={action} onClick={() => setRemove("")}>取消</button>
-              </> : <button className={action} disabled={busy} onClick={() => setRemove(item.id)}>移除</button>}
+              <a className={action} target="_blank" rel="noreferrer"
+                href={"https://steamcommunity.com/market/listings/" + item.appid + "/" + encodeURIComponent(item.name)}>市场 ↗</a>
+              <button className={action} disabled={locked} popoverTarget={"watch-actions-" + item.id}
+                onClick={e => {
+                  const menu = document.getElementById("watch-actions-" + item.id);
+                  if (!menu) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  menu.style.right = Math.max(8, window.innerWidth - rect.right) + "px";
+                  const above = window.innerHeight - rect.bottom < 140;
+                  menu.style.top = above ? "auto" : rect.bottom + 4 + "px";
+                  menu.style.bottom = above ? window.innerHeight - rect.top + 4 + "px" : "auto";
+                }}>更多 ▾</button>
+              <div id={"watch-actions-" + item.id} popover="auto"
+                className="fixed inset-auto m-0 space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-left text-slate-100 shadow-xl">
+                {item.currency === "CNY" && item.appid === 730 && (["BUFF", "悠悠有品"] as const).map(platform =>
+                  <button key={platform} popoverTarget={"watch-actions-" + item.id} popoverTargetAction="hide"
+                    className="block w-full rounded px-3 py-1.5 text-left hover:bg-slate-800 disabled:opacity-40"
+                    disabled={locked || domesticTracking(item) === platform}
+                    onClick={() => changeDomestic(item, platform)}>{platform === "BUFF" ? "跟踪 BUFF" : "跟踪悠悠有品"}</button>
+                )}
+                <button popoverTarget={"watch-actions-" + item.id} popoverTargetAction="hide"
+                  className="block w-full rounded px-3 py-1.5 text-left hover:bg-slate-800"
+                  disabled={locked} onClick={() => setPriceEditor(item.id)}>改价 / 目标价</button>
+                <button popoverTarget={"watch-actions-" + item.id} popoverTargetAction="hide"
+                  className="block w-full rounded px-3 py-1.5 text-left text-rose-300 hover:bg-slate-800"
+                  disabled={locked} onClick={() => setRemove(item.id)}>移除</button>
+              </div>
             </div></td>
           </tr>
+          {remove === item.id && <tr><td colSpan={6} className="space-x-3 border-t border-slate-800 px-4 py-2">
+            <button disabled={locked} className="text-rose-300 cursor-pointer" onClick={() => removeItem(item)}>确认移除及清空历史</button>
+            <button className={action} onClick={() => setRemove("")}>取消</button>
+          </td></tr>}
+          {priceEditor === item.id && <tr><td colSpan={6} className="border-t border-slate-800 text-left">
+            <form className="flex flex-wrap items-end gap-3 bg-slate-950 p-4" onSubmit={e => savePrices(e, item)}>
+              <label className="grid gap-1">手填买入价（{currency}）
+                <input name="cost" type="number" min="0.01" step="0.01" className={field+" w-32"}
+                  placeholder={item.cost > 0 ? item.cost.toFixed(2) : "留空保持当前来源"}/>
+              </label>
+              {watchPriceAlerts.map(({ field: name, label }) => <label className="grid gap-1" key={name}>{label}（{currency}）
+                <input name={name} type="number" min="0.01" step="0.01" className={field+" w-32"}
+                  defaultValue={item[name] ?? ""} placeholder="留空关闭"/>
+              </label>)}
+              <button className={button} disabled={locked}>保存价格</button>
+              <button className={button} type="button" onClick={() => setPriceEditor("")}>取消</button>
+            </form>
+          </td></tr>}
           {expanded === item.id && <tr><td colSpan={6} className="text-left"><History item={item}/></td></tr>}
         </React.Fragment>)}</tbody>
       </table>
       {!visible.length && <p className="text-center py-10 text-slate-400 text-sm">{items.length ? "没有符合条件的饰品，请调整筛选。" : "先添加饰品，再刷新报价。"}</p>}
     </div>
-    <p className="text-xs text-slate-400 leading-6">按所选口径的买入价 ÷ Steam 预计到账排序。CNY 的 CS2 自选可跟踪 BUFF 或悠悠有品，需在行情大厅启用 CSQAQ；没有有效数据时不会改用另一平台。CSQAQ 源数据最多 15 分钟，非 CSQAQ 的 Steam 挂牌采样最多 10 分钟。手填或持仓成本不会自动改价。最低日成交量同时用于两种提醒，求购笔数不会当作成交量。</p>
+    <p className="text-xs text-slate-400 leading-6">按所选口径的买入价 ÷ Steam 预计到账排序。跟踪 BUFF 或悠悠有品需在行情大厅启用 CSQAQ。CSQAQ 报价有效期为 15 分钟，Steam 直采挂牌为 10 分钟。最低日成交量用于挂牌和求购的比例提醒。目标价和止损提醒按有效的 Steam 挂牌价判断。</p>
   </div>;
 }
