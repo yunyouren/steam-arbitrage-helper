@@ -1,0 +1,43 @@
+{
+  "ledger": [
+    {
+      "id": "old-cny",
+      "name": "Release Smoke Legacy CNY",
+      "market_hash_name": "Release Smoke Legacy CNY",
+      "appid": 730,
+      "game_label": "CS2",
+      "platform": "BUFF",
+      "buy_price": 10,
+      "quantity": 3,
+      "expected_sell_price": 20,
+      "current_market_price": null,
+      "sold_price": null,
+      "sold_net_received": null,
+      "bought_at": "2023-01-01T00:00:00Z",
+      "cooldown_days": 0,
+      "status": "ready",
+      "notes": ""
+    },
+    {
+      "id": "kept-usd",
+      "name": "Release Smoke Other Currency",
+      "market_hash_name": "Release Smoke Legacy CNY",
+      "appid": 730,
+      "game_label": "CS2",
+      "platform": "BUFF",
+      "buy_price": 10,
+      "quantity": 1,
+      "expected_sell_price": 20,
+      "current_market_price": null,
+      "sold_price": null,
+      "sold_net_received": null,
+      "bought_at": "2023-01-01T00:00:00Z",
+      "cooldown_days": 0,
+      "status": "ready",
+      "notes": "",
+      "currency": "USD"
+    }
+  ],
+  "currency": "CNY",
+  "target_discount": 0.78
+}

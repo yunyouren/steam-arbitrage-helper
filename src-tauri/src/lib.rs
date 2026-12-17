@@ -1,0 +1,196 @@
+mod skinport;
+mod csqaq;
+mod csqaq_vault;
+mod sales_history;
+mod fee;
+mod steam_api;
+mod steam_extensions;
+mod storage;
+mod steam_inventory;
+mod steam_history;
+
+use fee::{calculate_from_buyer_price, calculate_from_seller_receives, FeeBreakdown};
+use steam_api::{MarketPriceResult, SteamMarketClient};
+use steam_extensions::{
+    fetch_cef_targets, generate_builtin_extension, get_steam_environment,
+    inject_js_into_cef_target, open_folder, open_in_steam, restart_steam_with_cef_debug,
+    scan_steam_extensions, CefTarget, SteamEnvironmentInfo,
+    SteamExtensionInfo,
+};
+use storage::{export_unlock_ics, AppStateData, LedgerItem, StateStore};
+use tauri::State;
+
+#[tauri::command]
+fn calc_fee_from_buyer(buyer_price: f64, publisher_rate: f64) -> FeeBreakdown {
+    calculate_from_buyer_price(buyer_price, publisher_rate)
+}
+
+#[tauri::command]
+fn calc_fee_from_received(target_received: f64, publisher_rate: f64) -> FeeBreakdown {
+    calculate_from_seller_receives(target_received, publisher_rate)
+}
+
+#[tauri::command]
+fn load_app_state(store: State<'_, StateStore>) -> Result<AppStateData, String> {
+    store.load()
+}
+
+#[tauri::command]
+fn save_app_state(store: State<'_, StateStore>, data: AppStateData) -> Result<(), String> {
+    store.save(&data)
+}
+
+#[tauri::command]
+fn export_ics_reminders(items: Vec<LedgerItem>) -> Result<String, String> {
+    export_unlock_ics(&items)
+}
+
+#[tauri::command]
+async fn fetch_steam_market_price(
+    client: State<'_, SteamMarketClient>,
+    appid: u32,
+    market_hash_name: String,
+    currency: u32,
+    force_refresh: bool,
+) -> Result<MarketPriceResult, String> {
+    client
+        .fetch_price_overview(appid, &market_hash_name, currency, force_refresh)
+        .await
+}
+
+#[tauri::command]
+fn cmd_set_steam_cef_port(port:Option<u16>)->Result<(),String>{
+    steam_extensions::set_preferred_cef_port(port)
+}
+
+#[tauri::command]
+async fn cmd_get_steam_environment() -> Result<SteamEnvironmentInfo, String> {
+    get_steam_environment().await
+}
+
+#[tauri::command]
+fn cmd_scan_steam_extensions() -> Result<Vec<SteamExtensionInfo>, String> {
+    scan_steam_extensions()
+}
+
+#[tauri::command]
+fn cmd_generate_builtin_extension(target_discount: f64) -> Result<String, String> {
+    generate_builtin_extension(target_discount)
+}
+
+#[tauri::command]
+async fn cmd_prepare_extension(path: String) -> Result<steam_extensions::install::ExtensionPackage, String> {
+    tauri::async_runtime::spawn_blocking(move || steam_extensions::install::prepare(&path)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn cmd_pick_extension(folder: bool) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || steam_extensions::install::pick(folder)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn cmd_prepare_extension_marker() -> Result<steam_extensions::install::ExtensionPackage, String> {
+    steam_extensions::install::marker()
+}
+#[tauri::command]
+fn cmd_publish_steam_store_list(
+    list: State<'_, steam_extensions::store_list::SteamStoreList>,
+    items: Vec<steam_extensions::store_list::StoreSelection>,
+) -> Result<String, String> {
+    list.publish(items)
+}
+
+#[tauri::command]
+async fn cmd_open_extension_destination(url:String)->Result<(),String>{
+    steam_extensions::open_extension_destination(&url).await
+}
+
+#[tauri::command]
+async fn cmd_open_in_steam(url: String) -> Result<String, String> {
+    open_in_steam(&url).await
+}
+
+#[tauri::command]
+fn cmd_open_folder(path: String) -> Result<(), String> {
+    open_folder(&path)
+}
+
+#[tauri::command]
+fn cmd_open_steam_market_history() -> Result<(), String> {
+    const URL: &str = "https://steamcommunity.com/market/#tabMyMarketHistory";
+    #[cfg(target_os = "windows")]
+    let opener = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener).arg(URL).spawn()
+        .map(|_| ()).map_err(|_| format!("没能打开默认浏览器，请手动打开 {URL}"))
+}
+
+#[tauri::command]
+async fn cmd_launch_steam_cef_debug() -> Result<String, String> {
+    restart_steam_with_cef_debug().await
+}
+
+#[tauri::command]
+async fn cmd_fetch_cef_targets() -> Result<Vec<CefTarget>, String> {
+    fetch_cef_targets().await
+}
+
+#[tauri::command]
+async fn cmd_inject_cef_script(ws_url: String, script: String) -> Result<String, String> {
+    inject_js_into_cef_target(&ws_url, &script).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(StateStore::default())
+        .manage(steam_extensions::store_list::SteamStoreList::default())
+        .manage(SteamMarketClient::new())
+        .manage(skinport::Market::default())
+        .manage(steam_inventory::SteamInventory::default())
+        .manage(steam_history::SteamHistoryClient::default())
+        .manage(csqaq::Csqaq::default())
+        .manage(sales_history::SalesHistory::default())
+        .invoke_handler(tauri::generate_handler![
+            skinport::skinport_prices,
+            steam_inventory::steam_public_cs2_inventory,
+            steam_inventory::steam_my_cs2_inventory,
+            steam_history::cmd_open_steam_login_window,
+            steam_history::cmd_logout_steam_session,
+            steam_history::cmd_steam_history_status,
+            steam_history::cmd_fetch_steam_official_history,
+            csqaq::csqaq_set_token,
+            csqaq::csqaq_status,
+            csqaq::csqaq_credential_status,
+            csqaq::csqaq_quotes,
+            csqaq::csqaq_ranking,
+            csqaq::csqaq_bid,
+            csqaq::csqaq_watch_book,
+            csqaq::csqaq_chart,
+            sales_history::skinport_sales_history,
+            calc_fee_from_buyer,
+            calc_fee_from_received,
+            load_app_state,
+            save_app_state,
+            export_ics_reminders,
+            fetch_steam_market_price,
+            cmd_get_steam_environment,
+            cmd_set_steam_cef_port,
+            cmd_scan_steam_extensions,
+            cmd_generate_builtin_extension,
+            cmd_prepare_extension,
+            cmd_pick_extension,
+            cmd_prepare_extension_marker,
+            cmd_open_extension_destination,
+            cmd_publish_steam_store_list,
+            cmd_open_in_steam,
+            cmd_open_folder,
+            cmd_open_steam_market_history,
+            cmd_launch_steam_cef_debug,
+            cmd_fetch_cef_targets,
+            cmd_inject_cef_script,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
