@@ -1,9 +1,11 @@
 node_modules/
 dist/
 src-tauri/target/
+src-tauri/.cargo/config.toml
 *.exe
 *.zip
 *.log
 .DS_Store
 Thumbs.db
 项目报告.md
+启动开发预览.bat

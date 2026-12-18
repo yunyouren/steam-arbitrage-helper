@@ -45,6 +45,7 @@ struct RawDescription {
     classid: String,
     instanceid: String,
     market_hash_name: Option<String>,
+    market_name: Option<String>,
     marketable: Option<Value>,
     icon_url: Option<String>,
     cache_expiration: Option<String>,
@@ -72,6 +73,8 @@ struct RawInventory {
 pub struct InventoryAsset {
     id: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zh_name: Option<String>,
     quantity: u32,
     marketable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -199,9 +202,16 @@ fn decode(raw: RawInventory, previous: Option<&str>, expected_context: &str) -> 
             let name=d.market_hash_name.as_deref()?.trim();
             if name.is_empty() || name.len()>480 || name.chars().any(char::is_control){return None;}
             let quantity=a.amount.parse::<u32>().ok().filter(|x|*x>0)?;
+            let zh_name = d
+                .market_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != name && s.len() <= 480 && !s.chars().any(char::is_control))
+                .map(str::to_owned);
             Some(InventoryAsset{
                 id:a.assetid,
                 name:name.into(),
+                zh_name,
                 quantity,
                 marketable:flag(d.marketable.as_ref()),
                 trade_protected:is_protected,
@@ -238,7 +248,7 @@ pub async fn steam_public_cs2_inventory(
     }
     // Anonymous GET only. Do not use cookies, a login token, or transaction endpoints.
     let mut request=inventory.client.get(format!("https://steamcommunity.com/inventory/{steam_id}/730/2"))
-        .query(&[("l","english"),("count","100")]);
+        .query(&[("l","schinese"),("count","100")]);
     if let Some(cursor)=&cursor {request=request.query(&[("start_assetid",cursor)]);}
     let mut response=request.send().await.map_err(|_|"无法连接 Steam 库存，请稍后重试")?;
     match response.status().as_u16(){
@@ -269,7 +279,7 @@ async fn fetch_authed_context(
             "https://steamcommunity.com/inventory/{steam_id}/730/{context_id}"
         ))
         .header(COOKIE, cookie.clone())
-        .query(&[("l", "english"), ("count", "500")]);
+        .query(&[("l", "schinese"), ("count", "500")]);
     if let Some(c) = cursor {
         request = request.query(&[("start_assetid", c)]);
     }

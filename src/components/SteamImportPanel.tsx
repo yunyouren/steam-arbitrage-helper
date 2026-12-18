@@ -2,6 +2,7 @@ import { useEffect,useMemo,useRef,useState } from "react";
 import { ImageOff, LayoutGrid, List, ShieldAlert } from "lucide-react";
 import type { CurrencyCode,LedgerItem } from "../types";
 import { approvedItemImage } from "../utils/itemArt";
+import { displayItemName } from "../utils/itemNames";
 import { formatLocalUnlockTime, groupInventory, isSteamPluginExport, parseSteamPurchases, steamId, steamPurchaseEntry,
   type InventoryAsset, type InventoryGroup, type PurchasePreview } from "../utils/steamImport";
 import { calcFromBuyerPrice, formatMoney } from "../utils/steamFee";
@@ -69,7 +70,10 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
   const groups=useMemo(()=>groupInventory(inventory),[inventory]);
   const uniqueItems=useMemo(()=>new Set(items.map(i=>i.id)),[items]);
   const choices=preview?.rows.filter(r=>!uniqueItems.has(r.id))??[];
-  const list=groups.filter(g=>g.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const list=groups.filter(g=>{
+    const q = search.trim().toLowerCase();
+    return g.name.toLowerCase().includes(q) || displayItemName(g.name, g.zh_name).toLowerCase().includes(q);
+  });
 
   async function loadInventory(more=false, modeOverride?: "public" | "my") {
     if (invBusy.current)return;
@@ -352,8 +356,8 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
                       </div>
 
                       <div className="mt-1 space-y-1">
-                        <div className="line-clamp-2 min-h-[2rem] text-[11px] leading-4 text-slate-200 break-words">
-                          {group.name}
+                        <div className="line-clamp-2 min-h-[2rem] text-[11px] leading-4 text-slate-200 break-words" title={group.name}>
+                          {displayItemName(group.name, group.zh_name)}
                         </div>
 
                         {(group.unlock_at || group.unlock_hint) && (
@@ -413,8 +417,8 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
                     <input type="checkbox" disabled={!selectable || valuing} checked={isChecked}
                       onChange={() => toggleInvItem(key)} className="accent-sky-400 cursor-pointer" />
                     <InvThumb src={group.icon_url} alt={group.name} compact />
-                    <span className="truncate">
-                      {group.name} · <b>{group.quantity}</b> 件
+                    <span className="truncate" title={group.name}>
+                      {displayItemName(group.name, group.zh_name)} · <b>{group.quantity}</b> 件
                     </span>
                     {group.trade_protected && (
                       <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] text-amber-300 shrink-0">

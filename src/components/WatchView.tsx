@@ -6,11 +6,12 @@ import { scheduleRefresh, checkWatchRoutes, checkWatchPrices, watchPriceAlerts, 
 import type { Offer } from "../utils/market";
 import { calcFromBuyerPrice, formatMoney } from "../utils/steamFee";
 import { fetchSteamMarketPrice, skinportPrices, csqaqStatus, csqaqQuotes, csqaqWatchBook,
-  fetchSteamOfficialHistory, readMySteamInventory, type SteamOfficialHistory } from "../utils/tauriBridge";
+  fetchSteamOfficialHistory, isTauriRuntime, readMySteamInventory, sendDesktopNotification, type SteamOfficialHistory } from "../utils/tauriBridge";
 import { groupInventory, type InventoryAsset } from "../utils/steamImport";
 import { reduceForPlot, pathFor } from "../utils/csqaqHistory";
 import { forecastWeek } from "../utils/weekForecast";
 import { itemArt } from "../utils/itemArt";
+import { displayItemName } from "../utils/itemNames";
 import { ItemThumbnail } from "./ItemPicture";
 
 interface Props {
@@ -156,6 +157,15 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
   const [nextAt, setNextAt] = useState(0);
   const [file, setFile] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [invPicker, setInvPicker] = useState<Array<{
+    name: string;
+    zh_name: string | null;
+    quantity: number;
+    trade_protected: boolean;
+    icon_url: string | null;
+  }> | null>(null);
+  const [invSelected, setInvSelected] = useState<Set<string>>(() => new Set());
+  const [invQuery, setInvQuery] = useState("");
   const [priceEditor, setPriceEditor] = useState("");
   const [sound, setSound] = useState(false);
   const [desktop, setDesktop] = useState(false);
@@ -215,27 +225,67 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
         unreadable += page.skipped;
         cursor = page.next;
       } while (cursor);
-      const eligible = new Map<string, string | null>();
+      const merged = new Map<string, { name: string; zh_name: string | null; quantity: number; trade_protected: boolean; icon_url: string | null }>();
       for (const group of groupInventory(assets)) {
-        if (group.marketable || group.trade_protected) {
-          eligible.set(group.name, eligible.get(group.name) || group.icon_url || null);
+        if (!group.marketable && !group.trade_protected) continue;
+        const prev = merged.get(group.name);
+        if (prev) {
+          prev.quantity += group.quantity;
+          prev.trade_protected ||= !!group.trade_protected;
+          if (!prev.icon_url && group.icon_url) prev.icon_url = group.icon_url;
+          if (!prev.zh_name && group.zh_name) prev.zh_name = group.zh_name;
+        } else {
+          merged.set(group.name, {
+            name: group.name,
+            zh_name: group.zh_name ?? null,
+            quantity: group.quantity,
+            trade_protected: !!group.trade_protected,
+            icon_url: group.icon_url ?? null,
+          });
         }
       }
-      const { items: currentItems, change: commitInventory } = inventoryDestination.current;
+      const list = [...merged.values()].sort((a, b) => {
+        if (a.trade_protected !== b.trade_protected) return a.trade_protected ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      const { items: currentItems } = inventoryDestination.current;
       const watched = new Set(currentItems.filter(item => item.appid === 730 && item.currency === currency).map(item => item.name));
-      const added = [...eligible].filter(([name]) => !watched.has(name)).map(([name, icon_url]) => ({
-        ...createWatchItem(name, currency, 730, 0.1), icon_url,
-      }));
-      if (added.length) commitInventory([...currentItems, ...added]);
-      setMessage(`库存导入完成，新增 ${added.length} 种饰品，跳过 ${eligible.size - added.length} 种已自选饰品。` +
-        (unreadable ? `另有 ${unreadable} 件库存无法识别。` : "") +
-        (!eligible.size ? "未找到可上架或处于 7 天交易保护期的 CS2 饰品。" : ""));
+      // Pre-select only 7-day protected items that aren't already in watchlist; user can adjust before importing.
+      const preselected = new Set(list.filter(g => g.trade_protected && !watched.has(g.name)).map(g => g.name));
+      setInvPicker(list);
+      setInvSelected(preselected);
+      setInvQuery("");
+      setMessage(
+        list.length
+          ? `已读取 ${list.length} 种可监控 CS2 饰品（请勾选需要加入自选的项目后点击确认导入）。` + (unreadable ? `另有 ${unreadable} 件无法识别。` : "")
+          : "未找到可上架或处于 7 天交易保护期的 CS2 饰品。"
+      );
     } catch (err) {
-      if (mounted.current) setMessage("库存导入失败 · " + String(err));
+      if (mounted.current) setMessage("库存读取失败 · " + String(err));
     } finally {
       importingInventory.current = false;
       if (mounted.current) setImporting(false);
     }
+  }
+
+  function confirmInventoryImport() {
+    if (!invPicker) return;
+    const { items: currentItems, change: commitInventory } = inventoryDestination.current;
+    const watched = new Set(currentItems.filter(item => item.appid === 730 && item.currency === currency).map(item => item.name));
+    const chosen = invPicker.filter(g => invSelected.has(g.name) && !watched.has(g.name));
+    if (!chosen.length) {
+      setMessage("请至少勾选一件尚未在自选中的饰品。");
+      return;
+    }
+    const added = chosen.map(g => ({
+      ...createWatchItem(g.name, currency, 730, 0.1),
+      zh_name: g.zh_name,
+      icon_url: g.icon_url,
+    }));
+    commitInventory([...currentItems, ...added]);
+    setInvPicker(null);
+    setInvSelected(new Set());
+    setMessage(`已从库存导入 ${added.length} 种饰品到自选，点击「刷新全部」即可获取最新行情。`);
   }
 
   async function toggleSound(enabled: boolean) {
@@ -257,6 +307,21 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
     if (!enabled) {
       alertOptions.current.desktop = false;
       setDesktop(false);
+      return;
+    }
+    if (isTauriRuntime()) {
+      setRequestingPermission(true);
+      try {
+        await sendDesktopNotification("Steam 挂刀助手", "桌面通知已开启，自选达标或到价时会在此提醒");
+        if (!mounted.current) return;
+        alertOptions.current.desktop = true;
+        setDesktop(true);
+        setMessage("已开启 Windows 桌面通知，并已发送一条测试提醒。");
+      } catch (err) {
+        if (mounted.current) setMessage("无法开启桌面通知 · " + String(err));
+      } finally {
+        if (mounted.current) setRequestingPermission(false);
+      }
       return;
     }
     if (typeof Notification === "undefined") return;
@@ -288,9 +353,13 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
       oscillator.start(start);
       oscillator.stop(start + 0.25);
     }
-    if (alertOptions.current.desktop && typeof Notification !== "undefined" && Notification.permission === "granted") {
-      try { new Notification("自选监控", { body: hits.join("\n") }); }
-      catch { /* The app's alert feed remains available if the host rejects desktop delivery. */ }
+    if (alertOptions.current.desktop) {
+      if (isTauriRuntime()) {
+        void sendDesktopNotification("Steam 挂刀助手 · 自选提醒", hits.join("\n")).catch(() => {});
+      } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try { new Notification("自选监控", { body: hits.join("\n") }); }
+        catch { /* The app's alert feed remains available if the host rejects desktop delivery. */ }
+      }
     }
   }
 
@@ -508,7 +577,7 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
             onChange={e => void toggleSound(e.target.checked)}/>提示音
         </label>
         <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={desktop} disabled={requestingPermission || typeof Notification === "undefined"}
+          <input type="checkbox" checked={desktop} disabled={requestingPermission || (!isTauriRuntime() && typeof Notification === "undefined")}
             onChange={e => void toggleDesktop(e.target.checked)}/>桌面通知
         </label>
         <button className={action+" ml-auto"} disabled={locked} onClick={importHoldings}>从台账添加持仓</button>
@@ -521,6 +590,68 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
         挂牌与最高求购分别提醒，缺价、过期或数据时间未知时不提醒。切换页面继续监控，切换币种或退出停止。持仓成本为导入时的加权均价，不随台账更新。
       </p>
     </section>
+    {invPicker && (() => {
+      const watchedSet = new Set(items.filter(i => i.appid === 730 && i.currency === currency).map(i => i.name));
+      const qLower = invQuery.trim().toLowerCase();
+      const filtered = invPicker.filter(g =>
+        g.name.toLowerCase().includes(qLower) ||
+        displayItemName(g.name, g.zh_name).toLowerCase().includes(qLower)
+      );
+      const selectedCount = invPicker.filter(g => invSelected.has(g.name) && !watchedSet.has(g.name)).length;
+      return <div className="rounded-xl border border-sky-700/40 bg-slate-900 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-semibold text-slate-100">勾选要加入自选的 CS2 库存饰品（默认仅预选保护期饰品）</div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button type="button" className={button}
+              onClick={() => setInvSelected(new Set(filtered.filter(g => g.trade_protected && !watchedSet.has(g.name)).map(g => g.name)))}>
+              仅选保护期
+            </button>
+            <button type="button" className={button}
+              onClick={() => setInvSelected(new Set(filtered.filter(g => !watchedSet.has(g.name)).map(g => g.name)))}>
+              全选未添加
+            </button>
+            <button type="button" className={button} onClick={() => setInvSelected(new Set())}>清空</button>
+            <button type="button" className={button} onClick={() => { setInvPicker(null); setInvSelected(new Set()); }}>取消</button>
+            <button type="button" disabled={selectedCount === 0} onClick={confirmInventoryImport}
+              className="rounded-md bg-sky-400 hover:bg-sky-300 px-3 py-2 text-xs font-semibold text-slate-950 cursor-pointer disabled:opacity-40">
+              确认导入 ({selectedCount})
+            </button>
+          </div>
+        </div>
+        <input value={invQuery} onChange={e => setInvQuery(e.target.value)}
+          placeholder="搜索库存饰品名…" className={field + " w-full"} />
+        <div className="max-h-64 overflow-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pr-1">
+          {filtered.map(g => {
+            const exists = watchedSet.has(g.name);
+            const checked = !exists && invSelected.has(g.name);
+            return <label key={g.name}
+              className={`flex items-center gap-2.5 rounded-lg border p-2 text-xs transition-colors ${
+                exists ? "border-slate-800 bg-slate-950/40 opacity-50 cursor-not-allowed"
+                : checked ? "border-sky-500/70 bg-sky-500/10 cursor-pointer"
+                : "border-slate-800 bg-slate-950/60 hover:border-slate-600 cursor-pointer"
+              }`}>
+              <input type="checkbox" disabled={exists} checked={checked}
+                onChange={() => setInvSelected(prev => {
+                  const next = new Set(prev);
+                  if (next.has(g.name)) next.delete(g.name);
+                  else next.add(g.name);
+                  return next;
+                })} className="accent-sky-400 shrink-0" />
+              <ItemThumbnail source={itemArt(g.name, g.icon_url)} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium text-slate-100" title={g.name}>{displayItemName(g.name, g.zh_name)}</div>
+                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <span>×{g.quantity}</span>
+                  {g.trade_protected && <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-300">保护期</span>}
+                  {exists && <span className="text-slate-500">已在自选</span>}
+                </div>
+              </div>
+            </label>;
+          })}
+          {!filtered.length && <p className="col-span-full py-4 text-center text-xs text-slate-400">没有匹配的库存饰品。</p>}
+        </div>
+      </div>;
+    })()}
     {editing && <div className="rounded-xl bg-slate-900 p-4 space-y-3">
       <div className="space-y-2">
         <p className="text-sm text-slate-300">热门挂刀箱子一键添加</p>
@@ -533,8 +664,8 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
               onClick={() => {
                 if (item) return removeItem(item);
                 change([...items, createWatchItem(name, currency, 730, 0.1)]);
-                setMessage("已添加 " + name + "，请刷新行情。");
-              }}>{item ? "✓ " : "+ "}{name}</button>;
+                setMessage("已添加 " + displayItemName(name) + "，请刷新行情。");
+              }}>{item ? "✓ " : "+ "}{displayItemName(name)}</button>;
           })}
         </div>
       </div>
@@ -578,7 +709,13 @@ export function WatchView({ items, currency, now, target, change, ledger, monito
               <div className="flex items-center gap-2">
                 <ItemThumbnail source={itemArt(item.name, item.icon_url)}/>
                 <div className="min-w-0">
-                  <button className="font-semibold text-sm text-left cursor-pointer hover:text-sky-300" onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{item.name}</button>
+                  {(() => {
+                    const zh = displayItemName(item.name, item.zh_name);
+                    return <>
+                      <button className="font-semibold text-sm text-left cursor-pointer hover:text-sky-300" onClick={() => setExpanded(expanded === item.id ? "" : item.id)}>{zh}</button>
+                      {zh !== item.name && <div className="text-[11px] text-slate-500 truncate" title={item.name}>{item.name}</div>}
+                    </>;
+                  })()}
                   <div className="mt-1 text-slate-400">{GAME_PRESETS.find(g => g.appid === item.appid)?.label ?? item.appid} · {item.rate * 100}%</div>
                   {item.error && <p className="mt-1 text-amber-300">{item.error}</p>}
                 </div>

@@ -141,6 +141,61 @@ async fn cmd_inject_cef_script(ws_url: String, script: String) -> Result<String,
     inject_js_into_cef_target(&ws_url, &script).await
 }
 
+#[tauri::command]
+fn cmd_send_desktop_notification(title: String, body: String) -> Result<(), String> {
+    let clean_title: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let clean_body: String = body
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(400)
+        .collect();
+    if clean_title.is_empty() || clean_body.is_empty() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps_script = "Add-Type -AssemblyName System.Windows.Forms; \
+            Add-Type -AssemblyName System.Drawing; \
+            $n = New-Object System.Windows.Forms.NotifyIcon; \
+            $n.Icon = [System.Drawing.SystemIcons]::Information; \
+            $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info; \
+            $n.BalloonTipTitle = $env:STEAM_HELPER_NOTIFY_TITLE; \
+            $n.BalloonTipText = $env:STEAM_HELPER_NOTIFY_BODY; \
+            $n.Visible = $true; \
+            $n.ShowBalloonTip(5000); \
+            Start-Sleep -Milliseconds 5200; \
+            $n.Dispose()";
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                ps_script,
+            ])
+            .env("STEAM_HELPER_NOTIFY_TITLE", clean_title)
+            .env("STEAM_HELPER_NOTIFY_BODY", clean_body)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法发送 Windows 桌面通知: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (clean_title, clean_body);
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -190,6 +245,7 @@ pub fn run() {
             cmd_launch_steam_cef_debug,
             cmd_fetch_cef_targets,
             cmd_inject_cef_script,
+            cmd_send_desktop_notification,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

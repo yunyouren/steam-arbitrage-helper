@@ -35,6 +35,7 @@ export interface WatchItem {
   id: string;
   currency: CurrencyCode;
   name: string;
+  zh_name?: string | null;
   appid: number;
   cost: number;
   target_sell_price?: number | null;

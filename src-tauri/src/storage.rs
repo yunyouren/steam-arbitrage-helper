@@ -44,6 +44,8 @@ pub struct WatchItem {
     pub id: String,
     pub currency: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zh_name: Option<String>,
     pub appid: u32,
     pub cost: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,7 +289,7 @@ mod tests {
             assert!(json.get(key).is_none());
         }
         state.watchlist.push(WatchItem {
-            id: "a".into(), currency: "USD".into(), name: "Example".into(),
+            id: "a".into(), currency: "USD".into(), name: "Example".into(), zh_name: None,
             appid: 730, rate: 0.1, cost: 78.0, cost_source: None, cost_fetched_at: None, cost_error: None, watch_bid: None, error: None,
             target_sell_price: Some(120.0), stop_loss_price: Some(90.0), icon_url: Some("example-icon".into()),
             history: vec![Quote {provider: None, time: "2026-01-01T00:00:00Z".into(), price: 115.0, volume: None}],

@@ -1,9 +1,9 @@
 import type { CurrencyCode, LedgerItem } from "../types";
 import { STEAM_WALLET_PLATFORM } from "./ledger";
 
-export interface InventoryAsset {id:string;name:string;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
+export interface InventoryAsset {id:string;name:string;zh_name?:string|null;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
 export interface InventoryBatch {items:InventoryAsset[];next:string|null;total:number|null;skipped:number}
-export interface InventoryGroup {name:string;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
+export interface InventoryGroup {name:string;zh_name?:string|null;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
 export function steamId(value:string):string {
   const text=value.trim();
   const match=text.match(/^https:\/\/steamcommunity\.com\/profiles\/(7656\d{13})(?:\/(?:inventory\/?)?)?(?:[?#][^\s]*)?$/i);
@@ -21,6 +21,7 @@ export function groupInventory(items:InventoryAsset[]):InventoryGroup[] {
     const group=groups.get(key)??{name:item.name,quantity:0,marketable:false};
     group.quantity+=item.quantity;group.marketable||=item.marketable;
     if(item.trade_protected) group.trade_protected=true;
+    if(!group.zh_name && item.zh_name) group.zh_name=item.zh_name;
     if(!group.unlock_at && item.unlock_at) group.unlock_at=item.unlock_at;
     if(!group.unlock_hint && item.unlock_hint) group.unlock_hint=item.unlock_hint;
     if(!group.icon_url && item.icon_url) group.icon_url=item.icon_url;

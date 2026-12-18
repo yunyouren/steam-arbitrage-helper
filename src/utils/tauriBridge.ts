@@ -242,3 +242,13 @@ export function fetchSteamOfficialHistory(
     days,
   });
 }
+
+export function sendDesktopNotification(title: string, body: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("cmd_send_desktop_notification", { title, body });
+  }
+  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    new Notification(title, { body });
+  }
+  return Promise.resolve();
+}
