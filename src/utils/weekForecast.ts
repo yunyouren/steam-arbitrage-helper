@@ -19,7 +19,7 @@ export type WeekForecast = {
   price: number; low: number; high: number;
   model: WeekModel; candidate: WeekModel; fallback: boolean;
   days: number; volumeDays: number; peerDays: number; medianVolume: number|null;
-  calibrationCases: number; holdoutCases: number; covered: number;
+  selectionCases: number; calibrationCases: number; holdoutCases: number; covered: number;
   testedMae: number; baselineMae: number;
 };
 export type ForecastResult = { forecast: WeekForecast; reason?: never } |
@@ -95,14 +95,16 @@ export function fitAtOrigin(main: DaySeries, peer: DaySeries, volume: DaySeries,
   };
 }
 
-export function forecastWeek(history: WeekHistory, now: number, route: WeekRoute): ForecastResult {
+export function forecastWeek(history: WeekHistory, now: number, route: WeekRoute,
+  targetDay = beijingDay(now) + 7): ForecastResult {
   const today = beijingDay(now);
   const listing = dailySeries(history.listing,today);
   const bid = dailySeries(history.bid,today);
   const volume = dailySeries(history.volume,today,true);
   const main = route==="listing" ? listing : bid;
   const peer = route==="listing" ? bid : listing;
-  const targetDay = today + 7;
+  if (!Number.isInteger(targetDay) || targetDay < today || targetDay > today + 7)
+    return {forecast:null, reason:"目标日期需在今天至未来 7 天内"};
   const anchorDay = [today-1,today-2,today-3].find(day=>main.has(day));
   if (anchorDay===undefined) return {forecast:null,reason:"近 3 个完整自然日没有有效报价"};
   const horizon = targetDay-anchorDay;
@@ -123,28 +125,34 @@ export function forecastWeek(history: WeekHistory, now: number, route: WeekRoute
   if (folds.length<MIN_ORIGINS) return {forecast:null,reason:"至少需要 8 组有真实结果的历史回测，当前仅 " + folds.length + " 组"};
   const split = Math.max(5,Math.floor(folds.length*.66));
   const calibration=folds.slice(0,split), holdout=folds.slice(split);
+  // Candidate selection and fallback must finish before the final test period.
+  const cut = Math.floor(calibration.length * .65);
+  const selection = calibration.slice(0, cut), validation = calibration.slice(cut);
+  const prediction = (fold: Fold, model: WeekModel) =>
+    fold.fitted.predictions[model] ?? fold.fitted.logAnchor;
   const logError = (fold:Fold, model:WeekModel) =>
-    Math.abs(fold.fitted.predictions[model]! - Math.log(fold.actual));
+    Math.abs(prediction(fold, model) - Math.log(fold.actual));
   const meanLogError = (rows:Fold[], model:WeekModel) =>
     rows.reduce((sum,row)=>sum+logError(row,model),0)/rows.length;
-  const baseline = meanLogError(calibration,"flat");
+  const baseline = meanLogError(selection,"flat");
   let best = baseline, candidate:WeekModel = "flat";
   for (const model of ["trend","volume","orderBook"] as const) {
-    if (current.predictions[model]===null ||
-        folds.some(row=>row.fitted.predictions[model]===null)) continue;
-    const error=meanLogError(calibration,model);
+    if (calibration.some(row=>row.fitted.predictions[model]===null)) continue;
+    const error=meanLogError(selection,model);
     if (error < best - .0005 && error < baseline*.92) {
       best=error; candidate=model;
     }
   }
-  const fallback = candidate!=="flat" && meanLogError(holdout,candidate)>=meanLogError(holdout,"flat");
+  const fallback = candidate!=="flat" && meanLogError(validation,candidate)>=meanLogError(validation,"flat");
   const model = fallback ? "flat" : candidate;
   const errors = calibration.map(fold=>logError(fold,model)).sort((a,b)=>a-b);
   const radius = errors[Math.min(errors.length-1,Math.ceil((errors.length+1)*.8)-1)];
-  const raw = Math.exp(current.predictions[model]!);
+  if (current.predictions[model] === null)
+    return {forecast:null,reason:"当前样本缺少选定模型所需的成交量或对侧报价"};
+  const raw = Math.exp(current.predictions[model]);
   const money = (n:number) => Math.max(.01,Math.round(n*100)/100);
   const mae = (choice:WeekModel) =>
-    holdout.reduce((sum,fold)=>sum+Math.abs(money(Math.exp(fold.fitted.predictions[choice]!))-fold.actual),0)/holdout.length;
+    holdout.reduce((sum,fold)=>sum+Math.abs(money(Math.exp(prediction(fold, choice)))-fold.actual),0)/holdout.length;
   // Keep band at least one quoted price increment on each side, not an arbitrary percentage.
   const band = (centre:number) => [
     Math.max(.01,Math.floor(Math.min(centre-.01,centre*Math.exp(-radius))*100)/100),
@@ -152,13 +160,13 @@ export function forecastWeek(history: WeekHistory, now: number, route: WeekRoute
   ] as const;
   const [low,high] = band(raw);
   const covered=holdout.filter(fold=>{
-    const [lo,hi]=band(Math.exp(fold.fitted.predictions[model]!));
+    const [lo,hi]=band(Math.exp(prediction(fold, model)));
     return fold.actual>=lo && fold.actual<=hi;
   }).length;
   return {forecast:{
     route,anchorDay,targetDay,anchorPrice:Math.exp(current.logAnchor), price:money(raw),low,high,model,candidate,fallback,
     days:current.days,volumeDays:current.volumeDays,peerDays:current.peerDays,medianVolume:current.medianVolume,
-    calibrationCases:calibration.length,holdoutCases:holdout.length,covered,
+    selectionCases:selection.length,calibrationCases:calibration.length,holdoutCases:holdout.length,covered,
     testedMae:mae(model),baselineMae:mae("flat"),
   }};
 }

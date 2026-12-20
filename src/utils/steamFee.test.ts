@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   calcFromBuyerPrice,
   calcFromSellerReceives,
-  parseSteamMarketUrl,
+  parseSteamMarketUrl, targetListingPrice,
 } from "./steamFee";
-import { analyzeSevenDayRisk } from "./stats";
 
 describe("Steam exact stepped fee calculation", () => {
   it("calculates 100 CNY net received as 115 CNY buyer price", () => {
@@ -35,28 +34,12 @@ describe("Steam exact stepped fee calculation", () => {
   });
 });
 
-describe("7-day risk & stress test analyzer", () => {
-  it("flags low liquidity and high volatility items", () => {
-    const res = analyzeSevenDayRisk({
-      buyPrice: 75,
-      currentSellPrice: 115,
-      currentBuyOrderPrice: 95,
-      dailyVolume: 4,
-      recentPrices: [80, 95, 120, 88, 115],
-    });
-    expect(res.riskLevel).toBe("high");
-    expect(res.warnings.length).toBeGreaterThanOrEqual(2);
-    expect(res.stressTests[0].resultingRatio).toBeCloseTo(0.75, 2);
-  });
-
-  it("marks liquid stable items as low risk", () => {
-    const res = analyzeSevenDayRisk({
-      buyPrice: 78,
-      currentSellPrice: 115,
-      currentBuyOrderPrice: 111,
-      dailyVolume: 320,
-      recentPrices: [113, 114, 115, 114.5, 115],
-    });
-    expect(res.riskLevel).toBe("low");
-  });
+it("finds the first cent that meets the requested discount after fees",()=>{
+  expect(targetListingPrice(4.43,0.78,0.1)).toBe(6.52);
+  for(const cost of [0.01,1.50,4.43,65.52]) for(const rate of [0,0.05,0.1]) for(const goal of [0.78,0.775,1]) {
+    const price=targetListingPrice(cost,goal,rate);
+    expect(cost/calcFromBuyerPrice(price,rate).sellerReceives).toBeLessThanOrEqual(goal+1e-12);
+    expect(cost/calcFromBuyerPrice(price-0.01,rate).sellerReceives).toBeGreaterThan(goal);
+  }
+  expect(targetListingPrice(4.43,0,0.1)).toBe(0);
 });

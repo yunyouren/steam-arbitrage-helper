@@ -3,8 +3,9 @@ import type { CurrencyCode, MarketPriceResult } from "../types";
 import { formatMoney } from "../utils/steamFee";
 import { buyFreshness, freshnessLabels, listingFreshness, providerFreshness, recentSteamMedian } from "../utils/quoteFreshness";
 import { fetchSteamMarketPrice } from "../utils/tauriBridge";
-import { weekScenarios, type MarketRow, type SalesHistory } from "../utils/market";
+import { type MarketRow, type SalesHistory } from "../utils/market";
 import type { MarketSample } from "../utils/marketTrend";
+import { ItemHistory } from "./ItemHistory";
 import { MarketChart } from "./MarketChart";
 import { ItemPicture } from "./ItemPicture";
 import { itemArt } from "../utils/itemArt";
@@ -14,55 +15,15 @@ import type { Offer } from "../utils/market";
 import { currentBid, saleEstimates } from "../utils/csqaq";
 
 const WeekForecastCard = lazy(() => import("./WeekForecastCard").then(m=>({default:m.WeekForecastCard})));
-const MarketRiskReadout = lazy(() => import("./MarketRiskReadout").then(m=>({default:m.MarketRiskReadout})));
 const periods = [["last_24_hours","24 小时"],["last_7_days","7 天"],["last_30_days","30 天"]] as const;
 const fmtTime=(stamp:string)=>new Date(stamp).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const z=(n:number)=>n.toLocaleString("zh-CN");
 
-function WeekEstimate({row,currency}: {row:MarketRow;currency:CurrencyCode}) {
-  const [base,setBase]=useState("");
-  const [swing,setSwing]=useState("10");
-  const money=(n:number)=>formatMoney(n,currency);
-  const {offer,steam}=row.pair;
-  const median=steam?.median_price;
-  const valid=Number.isFinite(row.ratio);
-  const guess=base.trim() ? Number(base):steam?.lowest_price ?? 0;
-  const sensitivity=swing.trim() ? Number(swing):NaN;
-  const estimates=valid&&offer ? weekScenarios(offer.price,guess,sensitivity) : [];
-  return <section className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/40 p-3" aria-label="第 7 天估算">
-    <h4 className="text-sm font-semibold text-slate-100">手动设置挂牌价与浮动幅度</h4>
-    <p className="text-[11px] leading-5 text-slate-400">假设今天按所选平台报价买入（{offer?.platform ?? "Skinport"}），成本固定。基准默认用当前 Steam 最低挂牌价；下表是敏感性估算，不是行情预测，也不保证成交。</p>
-    {!valid ? <p className="text-xs text-amber-300">先取得两边有效的报价，再计算第 7 天折扣。</p> : <>
-      <div className="grid grid-cols-2 gap-2">
-        <label className="text-[11px] text-slate-300">第 7 天基准挂牌价 ({currency})
-          <input type="number" min=".01" step=".01" className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-            placeholder={steam?.lowest_price?.toFixed(2)} value={base} onChange={e=>setBase(e.target.value)}/>
-        </label>
-        <label className="text-[11px] text-slate-300">上下浮动幅度 (%)
-          <input type="number" min="0" max="100" step="1" className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100"
-            value={swing} onChange={e=>setSwing(e.target.value)}/>
-        </label>
-      </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-1">
-        {!!median && median>0 && <button className="text-xs text-sky-300 underline" onClick={()=>setBase(median.toFixed(2))}>采用 Steam 成交中位价</button>}
-        {!!base && <button className="text-xs text-slate-300 underline" onClick={()=>setBase("")}>恢复当前挂牌价</button>}
-      </div>
-      {estimates.length ? <table aria-label="第 7 天情景估算表" className="w-full text-right text-xs tabular-nums">
-        <thead className="text-slate-400"><tr><th className="text-left font-normal">情景</th><th className="font-normal">挂牌价</th><th className="font-normal">钱包到账</th><th className="font-normal">挂刀折扣</th></tr></thead>
-        <tbody>{estimates.map(x=><tr key={x.key} className={x.key==="base" ? "border-t border-slate-800 text-sky-200" : "border-t border-slate-800 text-slate-300"}>
-          <th className="py-2 text-left font-medium">{x.name}</th><td>{money(x.sale)}</td><td>{x.net>0?money(x.net):"—"}</td><td>{x.ratio!==null ? (x.ratio*10).toFixed(2)+" 折":"—"}</td>
-        </tr>)}</tbody>
-      </table> : <p className="text-xs text-amber-300">请输入有效挂牌价，波动幅度须在 0% 到 100% 之间。</p>}
-      <p className="text-[11px] text-slate-400">当前买入成本 {money(offer!.price)} · 不含支付、换汇附加费用。</p>
-    </>}
-  </section>;
-}
-
-export function MarketDetail({row, currency, now, close, closeButton, busy, refresh, trial, history, historyBusy, historyError, loadHistory, samples, domestic, domesticEffective, onDomesticSave, choice, bidEnabled, bidBusy, bidMessage, openChart}: {
+export function MarketDetail({row, currency, now, close, closeButton, busy, refresh, trial, history, historyBusy, historyError, loadHistory, samples, domestic, domesticEffective, onDomesticSave, choice, bidEnabled, bidBusy, bidMessage, openSettings}: {
   row:MarketRow; currency:CurrencyCode; now:number; close:()=>void; closeButton:Ref<HTMLButtonElement>;
   busy:boolean; refresh:()=>void; trial:()=>void; history:SalesHistory|null; historyBusy:boolean; historyError:string; loadHistory:()=>void; samples:MarketSample[];
   domestic:DomesticPrices|undefined; domesticEffective:DomesticPrices|undefined; onDomesticSave:(offer:Offer)=>void; choice:PlatformChoice;
-  openChart?:()=>void; bidEnabled:boolean; bidBusy:boolean; bidMessage:string;
+  openSettings:()=>void; bidEnabled:boolean; bidBusy:boolean; bidMessage:string;
 }) {
   const {name,label,pair,ratio}=row;
   const {steam,offer}=pair;
@@ -118,7 +79,6 @@ export function MarketDetail({row, currency, now, close, closeButton, busy, refr
     <div className="flex flex-wrap gap-2">
       <button onClick={trial} className="rounded bg-emerald-400 px-3 py-2 text-xs font-semibold text-emerald-950">{valid?"带报价去试算":"手填试算"}</button>
       <button disabled={busy||bidBusy} onClick={refresh} className="rounded border border-slate-700 px-3 py-2 text-xs disabled:opacity-50">{busy?"查询中…":"刷新此饰品"}</button>
-      {openChart&&<button onClick={openChart} className="rounded border border-sky-700 bg-sky-950 px-3 py-2 text-xs font-semibold text-sky-100">打开单品历史图</button>}
     </div>
     {(pair.error||pair.skinportError)&&<p className="break-words text-xs text-amber-300">{[pair.error,pair.skinportError].filter(Boolean).join(" · ")}</p>}
     <section className="rounded-lg border border-slate-800 bg-slate-950/35 p-3 space-y-2">
@@ -162,15 +122,10 @@ export function MarketDetail({row, currency, now, close, closeButton, busy, refr
           cost={offer&&!pair.skinportError&&buyState==="fresh"?offer.price:null}
           costSource={offer?.platform??"所选平台"}/>
       </Suspense>}
-      <details className="rounded-lg border border-slate-800">
-        <summary className="cursor-pointer px-3 py-2 text-xs text-slate-300">手动情景试算（非预测）</summary>
-        <WeekEstimate row={row} currency={currency}/>
-      </details>
-      {currency==="CNY"&&<Suspense fallback={<p className="text-xs text-slate-400">正在加载风险分析…</p>}>
-        <MarketRiskReadout name={name} enabled={bidEnabled}/>
-      </Suspense>}
-      <MarketChart samples={samples} now={now} currency={currency}
-        platform={offer?.platform??(choice==="国内最低"?"国内":choice)}/>
+      <ItemHistory name={name} appid={730} label={label} currency={currency} enabled={bidEnabled} openSettings={openSettings}>
+        <MarketChart samples={samples} now={now} currency={currency}
+          platform={offer?.platform??(choice==="国内最低"?"国内":choice)}/>
+      </ItemHistory>
     </Fragment>
     {choice==="Skinport"&&<section className="space-y-2 rounded-lg border border-slate-800 p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">

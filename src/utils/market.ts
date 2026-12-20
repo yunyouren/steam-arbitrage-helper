@@ -105,18 +105,3 @@ export function browseMarket(rows: readonly MarketRow[], options: {
     return value(a) - value(b) || a.name.localeCompare(b.name);
   });
 }
-
-export function weekScenarios(buyCost: number, baseSale: number, swingPercent: number) {
-  if (!Number.isFinite(buyCost) || !Number.isFinite(baseSale) || buyCost <= 0 || baseSale <= 0 ||
-      buyCost >= 1e12 || baseSale >= 1e12 || !Number.isFinite(swingPercent) || swingPercent < 0 || swingPercent > 100)
-    return [];
-  return [
-    { key: "down", name: "下行情景", factor: 1 - swingPercent / 100 },
-    { key: "base", name: "基准情景", factor: 1 },
-    { key: "up", name: "上行情景", factor: 1 + swingPercent / 100 },
-  ].map(({key, name, factor}) => {
-    const sale = Math.round(baseSale * factor * 100) / 100;
-    const net = calcFromBuyerPrice(sale, 0.1).sellerReceives;
-    return { key, name, sale, net, ratio: net > 0 ? buyCost / net : null };
-  });
-}

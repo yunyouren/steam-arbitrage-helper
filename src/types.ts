@@ -44,6 +44,8 @@ export interface WatchItem {
   cost_source?: string | null;
   cost_fetched_at?: string | null;
   cost_error?: string | null;
+  steam_book?: SteamOrderBook | null;
+  book_error?: string | null;
   watch_bid?: import("./utils/csqaq").SteamBid | null;
   rate: number;
   history: Quote[];
@@ -57,7 +59,20 @@ export interface AppStateData {
   target_discount: number;
 }
 
+export interface SteamOrderBook {
+  signed_in_request?: boolean;
+  currency: number;
+  bid_cents: number;
+  ask_cents: number;
+  quantity: number | null;
+  buy_total: number;
+  sell_total: number;
+  fetched_at: string;
+}
+
 export interface MarketPriceResult {
+  book?: SteamOrderBook | null;
+  book_error?: string | null;
   appid: number;
   market_hash_name: string;
   currency: number;

@@ -4,7 +4,6 @@ import {
   Copy,
   ExternalLink,
   FolderOpen,
-  Globe,
   Play,
   Puzzle,
   RefreshCw,
@@ -68,16 +67,22 @@ const RECOMMENDED_EXTENSIONS = [
       "https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo",
   },
   {
-    name: "SteamPY / PY查价助手",
-    tag: "CDKey / 代购比价",
-    desc: "在 Steam 商店与愿望单直接查看 SteamPY 平台 CDKey 与代购价格，买游戏前顺手比价。",
-    storeUrl: "https://chromewebstore.google.com/search/steampy",
+    name: "Steam Buff",
+    tag: "客户端增强",
+    desc: "自定义游戏库名称、设置下载完成后关机，查看多地区价格和折扣预测。",
+    storeUrl: "https://chromewebstore.google.com/detail/steam-buff/ekaicaobihplkkhhkcpommlnijmkinjm",
   },
   {
-    name: "PopUp 翻译",
-    tag: "划词弹窗翻译",
-    desc: "在 Steam 商店、英文评测与海外饰品站划词即弹出翻译气泡，轻量不挡视线。",
-    storeUrl: "https://chromewebstore.google.com/search/popup%20translate",
+    name: "PY查价助手",
+    tag: "SteamPY 比价",
+    desc: "在 Steam 商店和愿望单中查看游戏的 SteamPY 价格。",
+    storeUrl: "https://chromewebstore.google.com/detail/aeapdkmgpgihkiebomafllebjbjpmfok",
+  },
+  {
+    name: "陪读蛙",
+    tag: "双语翻译",
+    desc: "双语对照阅读外文商店介绍和玩家评测，支持视频字幕翻译与背单词。",
+    storeUrl: "https://chromewebstore.google.com/detail/modkelfkcfjpgbfmnbnllalkiogfofhb",
   },
   {
     name: "CS2 Trader (开源)",
@@ -91,21 +96,6 @@ const RECOMMENDED_EXTENSIONS = [
     desc: "逛 Skinport / CSFloat 时内联叠加 BUFF 参考价与贴纸溢价比例，开源安全。",
     storeUrl: "https://chromewebstore.google.com/detail/betterfloat/bphfhlfhnohppnleaehnlfigkkccpglk",
   },
-  {
-    name: "uBlock Origin Lite",
-    tag: "MV3 广告拦截",
-    desc: "轻量 Manifest V3 广告拦截，屏蔽第三方比价站弹窗与钓鱼广告，保护账号安全。",
-    storeUrl: "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
-  },
-];
-
-const QUICK_LINKS = [
-  { label: "chrome://extensions/", url: "chrome://extensions/" },
-  { label: "Chrome 应用商店", url: "https://chromewebstore.google.com/" },
-  { label: "Steam 社区市场", url: "https://steamcommunity.com/market/" },
-  { label: "SteamPY", url: "https://steampy.com/" },
-  { label: "SteamDB", url: "https://steamdb.info/" },
-  { label: "CSQAQ 行情", url: "https://csqaq.com/" },
 ];
 
 export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
@@ -114,9 +104,6 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
   const [loading, setLoading] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-
-  // Quick URL opener inside Steam Chromium
-  const [customUrl, setCustomUrl] = useState("");
 
   // Batch checkbox selection for recommended extensions
   const [selectedExts, setSelectedExts] = useState<string[]>([]);
@@ -391,9 +378,10 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
                 setSelectedExts([
                   "SteamDB",
                   "Augmented Steam",
-                  "CS2 Trader (开源)",
-                  "SteamPY / PY查价助手",
-                  "PopUp 翻译",
+                  "Steam Inventory Helper (SIH)",
+                  "Steam Buff",
+                  "PY查价助手",
+                  "陪读蛙",
                 ])
               }
               className="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
@@ -437,6 +425,7 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {RECOMMENDED_EXTENSIONS.map((ext) => {
             const checked = selectedExts.includes(ext.name);
+            const extensionId = ext.storeUrl.split("/").pop();
             return (
               <div
                 key={ext.name}
@@ -448,7 +437,7 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
                       className="flex items-center gap-2 cursor-pointer"
                       onClick={(e) => e.stopPropagation()}
@@ -459,6 +448,8 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
                         onChange={() => toggleExtSelect(ext.name)}
                         className="w-4 h-4 rounded accent-sky-500 cursor-pointer"
                       />
+                      <img src={`/extension-icons/${extensionId}.png`} alt="" width={28} height={28}
+                        className="size-7 shrink-0 object-contain" draggable={false} />
                       <span className="font-semibold text-sm text-slate-100">{ext.name}</span>
                     </label>
                     <span className="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 shrink-0">
@@ -466,7 +457,6 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{ext.desc}</p>
-                  <p className="mt-1 text-[11px] text-slate-500">{ext.storeUrl.includes("/search/") ? "链接打开商店搜索结果" : "链接打开商店详情页"}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button disabled={batchOpening} onClick={(e) => {e.stopPropagation(); void sendStorePages([ext]);}}
@@ -630,49 +620,6 @@ export const PluginsView: React.FC<Props> = ({ targetDiscount }) => {
 
 
         </div>
-      </details>
-      {/* Quick Steam Chromium Launcher */}
-      <details className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
-        <summary className="cursor-pointer text-xs text-slate-400">高级：内置浏览器快捷链接</summary>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-400 flex items-center gap-1 mr-1">
-            <Zap className="w-3.5 h-3.5 text-sky-400" />
-            Steam 内置浏览器快捷直达：
-          </span>
-          {QUICK_LINKS.map((q) => (
-            <button
-              key={q.url}
-              onClick={() => handleOpenInSteam(q.url, q.label)}
-              className="text-xs px-2.5 py-1 rounded-md bg-slate-800 hover:bg-sky-500/20 hover:text-sky-300 border border-slate-700/80 text-slate-200 transition cursor-pointer"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-        <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Globe className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && customUrl.trim()) {
-                  handleOpenInSteam(customUrl, customUrl);
-                }
-              }}
-              placeholder="输入任意网址（如 chrome://... 或商店/扩展链接）直接在 Steam 内置 Chromium 打开"
-              className="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 outline-none"
-            />
-          </div>
-          <button
-            onClick={() => handleOpenInSteam(customUrl, customUrl)}
-            disabled={!customUrl.trim()}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-500 hover:text-slate-950 disabled:opacity-40 text-xs font-medium text-slate-200 transition cursor-pointer shrink-0"
-          >
-            在 Steam 中打开
-          </button>
-        </div>
-      </details>
-    </div>
+      </details>    </div>
   );
 };

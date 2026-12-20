@@ -1,17 +1,9 @@
-import React, { useMemo, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowRight,
-  Calculator,
-  CheckCircle2,
-  PlusCircle,
-  RefreshCw,
-  Target,
-} from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { PlusCircle, RefreshCw } from "lucide-react";
 import { CurrencyCode, GAME_PRESETS, LedgerItem } from "../types";
 import {
   calcFromBuyerPrice,
-  calcFromSellerReceives,
+  calcFromSellerReceives, targetListingPrice,
   formatMoney,
   parseSteamMarketUrl,
 } from "../utils/steamFee";
@@ -19,6 +11,7 @@ import { fetchSteamMarketPrice } from "../utils/tauriBridge";
 import type { TrialStart } from "../utils/market";
 import { createTradeLedgerEntry, tradeMoney } from "../utils/tradeFlow";
 import { isFreshQuote } from "../utils/watch";
+import { currentBid } from "../utils/csqaq";
 import { providerFreshness } from "../utils/quoteFreshness";
 
 interface Props {
@@ -42,6 +35,7 @@ export const CalculatorView: React.FC<Props> = ({
   const [appid, setAppid] = useState<number>(trial?.appid ?? 730);
   const [platform, setPlatform] = useState<string>(trial?.platform ?? "BUFF");
   const [buyPrice, setBuyPrice] = useState(quote ? quote.buyPrice.toFixed(2) : "");
+  const [manualBuy, setManualBuy] = useState(false);
   const [sellPrice, setSellPrice] = useState(quote ? quote.sellPrice.toFixed(2) : "");
   const [sellFetched, setSellFetched] = useState(quote?.sellFetched ?? null);
   const [sellSourceAt, setSellSourceAt] = useState(quote?.sellSourceAt);
@@ -58,16 +52,16 @@ export const CalculatorView: React.FC<Props> = ({
 
   // Reverse budget planner
   const [targetWallet, setTargetWallet] = useState<string>("300");
-  const [planDiscount, setPlanDiscount] = useState<string>((targetDiscount * 100).toFixed(0));
+  const [planDiscount, setPlanDiscount] = useState<string>(String(Number((targetDiscount * 10).toFixed(2))));
 
   const at = Math.max(now, Date.now());
-  const buyStale = !!quote && (quote.buySourceAt
+  const buyStale = !manualBuy && !!quote && (quote.buySourceAt
     ? providerFreshness(quote.buyFetched,quote.buySourceAt,at)!=="fresh" : !isFreshQuote(quote.buyFetched,at));
   const sellStale = sellFetched !== null && (sellSourceAt
     ? providerFreshness(sellFetched,sellSourceAt,at)!=="fresh" : !isFreshQuote(sellFetched,at));
   const buyNum = buyStale ? 0 : tradeMoney(buyPrice);
   const sellNum = sellStale ? 0 : tradeMoney(sellPrice);
-  const orderExpired = !!orderQuote && providerFreshness(orderQuote.fetched_at,orderQuote.source_at,at)!=="fresh";
+  const orderExpired = !!orderQuote && !currentBid(orderQuote,currency,at);
   const orderNum = orderExpired ? 0 : tradeMoney(buyOrderPrice);
 
   const sellBreakdown = useMemo(
@@ -83,16 +77,27 @@ export const CalculatorView: React.FC<Props> = ({
     [buyNum, publisherRate]
   );
 
-  const sellRatio = buyNum > 0 && sellBreakdown.sellerReceives > 0 ? buyNum / sellBreakdown.sellerReceives : 0;
-  const orderRatio = buyNum > 0 && orderBreakdown.sellerReceives > 0 ? buyNum / orderBreakdown.sellerReceives : 0;
-  const spreadRate =
-    sellNum > 0 && orderNum > 0 ? Math.max(0, (sellNum - orderNum) / sellNum) : null;
-
-  const targetWalletNum = parseFloat(targetWallet) || 0;
-  const planDiscountNum = Math.min(99, Math.max(50, parseFloat(planDiscount) || 78)) / 100;
-  const neededCash = targetWalletNum * planDiscountNum;
-  const savedAmount = Math.max(0, targetWalletNum - neededCash);
-  const suggestedSplit = targetWalletNum <= 150 ? 1 : targetWalletNum <= 400 ? 2 : 3;
+  const units = Number(quantity);
+  const validUnits = Number.isInteger(units) && units > 0 && units <= 4294967295;
+  const money = (amount: number) => amount > 0 ? formatMoney(amount, currency) : "—";
+  const total = (unit: number) => {
+    const cents = Math.round(unit * 100) * units;
+    return validUnits && Number.isSafeInteger(cents) ? cents / 100 : 0;
+  };
+  const listNet = total(sellBreakdown.sellerReceives);
+  const bidCovered = !orderQuote || (orderQuote.quantity ?? 0) >= units;
+  const bidNet = bidCovered ? total(orderBreakdown.sellerReceives) : 0;
+  const delta = Math.round(listNet * 100) - Math.round(bidNet * 100);
+  const routes = [
+    { name: "Steam 挂牌", fee: sellBreakdown, net: listNet, covered: true },
+    { name: "最高求购", fee: orderBreakdown, net: bidNet, covered: bidCovered },
+  ];
+  const targetWalletNum = tradeMoney(targetWallet);
+  const discount = tradeMoney(planDiscount);
+  const budgetValid = targetWalletNum > 0 && discount > 0 && discount <= 10;
+  const neededCash = Math.round(Math.round(targetWalletNum * 100) * Math.round(discount * 100) / 1000) / 100;
+  const targetPrice = targetListingPrice(buyNum,targetDiscount,publisherRate);
+  useEffect(() => setPlanDiscount(String(Number((targetDiscount * 10).toFixed(2)))), [targetDiscount]);
 
   const handleParseInput = (val: string) => {
     setUrlOrName(val);
@@ -102,6 +107,7 @@ export const CalculatorView: React.FC<Props> = ({
     const parsed = parseSteamMarketUrl(val);
     if (parsed) {
       setAppid(parsed.appid);
+      setPublisherRate(GAME_PRESETS.find(game => game.appid === parsed.appid)?.publisherRate ?? 0.10);
       setUrlOrName(parsed.marketHashName);
       setFetchMsg(`已自动识别市场物品：${parsed.marketHashName} (AppID: ${parsed.appid})`);
     }
@@ -163,18 +169,8 @@ export const CalculatorView: React.FC<Props> = ({
 
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <Calculator className="w-5 h-5 text-sky-400" />
-            精确挂刀计算器与预算规划
-          </h2>
-          <p className="text-sm text-slate-400 mt-0.5">
-            严格还原 Steam 官方阶梯手续费（5% Steam 费 + 10% 游戏费，分别取整最低 0.01）
-          </p>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <h2 className="text-xl font-bold">挂刀计算器 <span className="text-sm text-slate-400">{currency}</span></h2>
 
       {trial && (
         <section aria-label="行情试算来源" className="rounded-xl border border-sky-500/30 bg-sky-950/40 p-4">
@@ -235,10 +231,9 @@ export const CalculatorView: React.FC<Props> = ({
       </div>
 
       {/* Main Calculator Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
         {/* Inputs */}
-        <div className="lg:col-span-5 bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-slate-200">价格参数输入</h3>
+        <div className="md:col-span-5 min-w-0 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4">
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -249,12 +244,12 @@ export const CalculatorView: React.FC<Props> = ({
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100"
               >
                 <option value="BUFF">网易 BUFF</option>
-                <option>悠悠有品</option>
+                <option value="悠悠有品">悠悠有品</option>
                 <option>IGXE</option>
                 <option>C5GAME</option>
                 <option>CSFloat</option>
                 <option>Skinport</option>
-                <option>其他平台</option>
+                <option value="其他平台">其他平台</option>
               </select>
             </div>
             <div>
@@ -264,31 +259,35 @@ export const CalculatorView: React.FC<Props> = ({
                 onChange={(e) => setPublisherRate(Number(e.target.value))}
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100"
               >
-                <option value={0.10}>10%（CS2 / Dota2 / TF2，共15%）</option>
-                <option value={0.05}>5%（部分游戏，共10%）</option>
-                <option value={0}>0%（仅 5% Steam 费）</option>
+                <option value={0.10}>10%</option>
+                <option value={0.05}>5%</option>
+                <option value={0}>0%</option>
               </select>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              买入单价 ({currency})
-            </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="text-xs text-slate-400">买入单价
             <input
               type="number"
               step="0.01"
               aria-label="买入单价"
               value={buyPrice} disabled={submitting}
-              onChange={(e) => { setBuyPrice(e.target.value); }}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-base font-mono text-slate-100 focus:outline-none focus:border-sky-500"
+              onChange={(e) => { setBuyPrice(e.target.value); setManualBuy(true); }}
+              className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-base font-mono text-slate-100 focus:outline-none focus:border-sky-500"
             />
+            </label>
+            <label className="text-xs text-slate-400">已购数量
+              <input type="number" min="1" max="4294967295" step="1" aria-label="已购数量" value={quantity} disabled={submitting}
+                onChange={e => setQuantity(e.target.value)}
+                className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-base font-mono text-slate-100" />
+            </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                Steam 预计寄售价 ({currency})
+                Steam 挂牌
               </label>
               <input
                 type="number"
@@ -301,13 +300,13 @@ export const CalculatorView: React.FC<Props> = ({
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                {orderQuote ? "CSQAQ 最高求购价" : "手填最高求购价"} ({currency})
+                {orderQuote?.directCurrency ? "最高求购" : orderQuote ? "CSQAQ 最高求购价" : "手填最高求购价"}
               </label>
               <input
                 type="number"
                 step="0.01"
-                value={buyOrderPrice}
-                onChange={(e) => {setBuyOrderPrice(e.target.value);setOrderQuote(null);}}
+                aria-label="最高求购价" value={buyOrderPrice}
+                disabled={submitting} onChange={(e) => {setBuyOrderPrice(e.target.value);setOrderQuote(null);}}
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-base font-mono text-violet-300 focus:outline-none focus:border-violet-500"
               />
             </div>
@@ -317,14 +316,13 @@ export const CalculatorView: React.FC<Props> = ({
           {sellFetched && <p className={sellStale ? "text-xs text-amber-300" : "text-xs text-slate-400"}>
             {sellStale ? "Steam 报价已过期，请刷新或手填预计寄售价" : "Steam 报价：" + new Date(sellFetched).toLocaleString("zh-CN")}
           </p>}
-          <label className="flex items-center gap-3 text-sm text-slate-300">已购数量
-            <input type="number" min="1" step="1" value={quantity} disabled={submitting}
-              onChange={e => { setQuantity(e.target.value); }}
-              className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
-          </label>
+          {!validUnits && <p className="text-xs text-amber-300">请输入有效的正整数数量</p>}
+          <div className="flex justify-between items-center text-sm text-slate-300">整批成本
+            <strong className="text-lg tabular-nums text-white">{money(total(buyNum))}</strong>
+          </div>
           <button
             onClick={handleQuickAddLedger}
-            disabled={!buyNum || !sellNum || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0 || submitting || loadingPrice}
+            disabled={!buyNum || !sellNum || !validUnits || !sellBreakdown.sellerReceives || submitting || loadingPrice}
             className="disabled:opacity-45 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-medium text-sm transition cursor-pointer"
           >
             <PlusCircle className="w-4 h-4" />
@@ -332,135 +330,65 @@ export const CalculatorView: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Results */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Sell Order Ratio */}
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
-              <div className="text-xs text-slate-400 mb-1">寄售挂刀比例（挂单慢卖）</div>
-              <div className="flex items-baseline gap-2">
-                <span
-                  className={`text-3xl font-bold font-mono ${
-                    sellRatio > 0 && sellRatio <= targetDiscount
-                      ? "text-emerald-400"
-                      : sellRatio <= 0.85
-                      ? "text-sky-400"
-                      : "text-amber-400"
-                  }`}
-                >
-                  {sellRatio > 0 ? sellRatio.toFixed(3) : "--"}
-                </span>
-                <span className="text-sm text-slate-400">
-                  {sellRatio > 0 ? `(${(sellRatio * 10).toFixed(2)} 折)` : ""}
-                </span>
-              </div>
-              <div className="mt-3 pt-3 border-t border-slate-800 text-xs space-y-1 text-slate-400">
-                <div className="flex justify-between">
-                  <span>预计到账（Steam 钱包）</span>
-                  <span className="text-slate-100 font-mono font-semibold">
-                    {formatMoney(sellBreakdown.sellerReceives, currency)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Steam 5% + 游戏费</span>
-                  <span className="font-mono">
-                    {formatMoney(sellBreakdown.steamFee, currency)} +{" "}
-                    {formatMoney(sellBreakdown.publisherFee, currency)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Buy Order Ratio */}
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
-              <div className="text-xs text-slate-400 mb-1">求购挂刀比例（按手填价）</div>
-              <div className="flex items-baseline gap-2">
-                <span
-                  className={`text-3xl font-bold font-mono ${
-                    orderRatio > 0 && orderRatio <= targetDiscount + 0.03
-                      ? "text-violet-400"
-                      : orderRatio <= 0.88
-                      ? "text-sky-400"
-                      : "text-amber-400"
-                  }`}
-                >
-                  {orderRatio > 0 ? orderRatio.toFixed(3) : "--"}
-                </span>
-                <span className="text-sm text-slate-400">
-                  {orderRatio > 0 ? `(${(orderRatio * 10).toFixed(2)} 折)` : ""}
-                </span>
-              </div>
-              <div className="mt-3 pt-3 border-t border-slate-800 text-xs space-y-1 text-slate-400">
-                <div className="flex justify-between">
-                  <span>秒卖实得 Steam 余额</span>
-                  <span className="text-slate-100 font-mono font-semibold">
-                    {orderNum > 0 ? formatMoney(orderBreakdown.sellerReceives, currency) : "--"}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>保本最低挂单价</span>
-                  <span className="text-amber-300 font-mono font-semibold">
-                    {formatMoney(breakEven.buyerPays, currency)}
-                  </span>
-                </div>
-              </div>
-            </div>
+        <section className="md:col-span-7 min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50 text-sm tabular-nums">
+          <div className="overflow-x-auto">
+            <table className="sales-table w-full text-right whitespace-nowrap">
+              <thead className="bg-slate-900 text-slate-300">
+                <tr><th>卖出试算</th>{routes.map(r => <th key={r.name}>{r.name}</th>)}</tr>
+              </thead>
+              <tbody>
+                <tr><td>单件到手</td>{routes.map(r => <td key={r.name}>{money(r.fee.sellerReceives)}</td>)}</tr>
+                <tr><td>卖出总价</td>{routes.map(r => <td key={r.name}>{r.covered ? money(total(r.fee.buyerPays)) : "—"}</td>)}</tr>
+                <tr><td>预计总到账</td>{routes.map(r => <td className="text-sky-300 font-semibold" key={r.name}>{money(r.net)}</td>)}</tr>
+                <tr><td>折扣</td>{routes.map(r => {
+                  const ratio = buyNum && r.fee.sellerReceives ? buyNum / r.fee.sellerReceives : Infinity;
+                  return <td key={r.name} className={ratio <= targetDiscount ? "text-emerald-300 font-semibold" : ""}>
+                    {Number.isFinite(ratio) ? <>{(ratio*10).toFixed(2)} 折</> : "—"}
+                  </td>;
+                })}</tr>
+              </tbody>
+            </table>
           </div>
-
-          {/* Spread & Health Bar */}
-          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              {spreadRate === null ? null : spreadRate > 0.08 ? (
-                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-              )}
-              <div className="text-sm">
-                <span className="text-slate-300 font-medium">买卖价差 (Spread)：</span>
-                <span
-                  className={`font-mono font-bold ${
-                    spreadRate === null ? "text-slate-400" : spreadRate > 0.08 ? "text-amber-400" : "text-emerald-400"
-                  }`}
-                >
-                  {spreadRate !== null ? `${(spreadRate * 100).toFixed(1)}%` : "--"}
-                </span>
-                <span className="text-xs text-slate-400 ml-2">
-                  {spreadRate === null ? "填写寄售价和最高求购价后计算" : spreadRate > 0.08
-                    ? "价差偏大，流动性可能较差或秒卖损耗高"
-                    : "价差健康，挂单与秒卖差距较小"}
-                </span>
-              </div>
+          <div className="space-y-3 border-t border-slate-800 p-4 text-xs text-slate-300">
+            {listNet > 0 && bidNet > 0 && <div className="text-sm text-sky-200">
+              {delta === 0 ? "两种方式到账相同" : <>{delta > 0 ? "挂牌预计多到账" : "求购预计多到账"} <strong>{money(Math.abs(delta)/100)}</strong></>}
+            </div>}
+            {orderNum > 0 && validUnits && !bidCovered && <p className="text-amber-300">
+              {orderQuote?.quantity == null ? "深度未知" : <>买单不足 · {orderQuote.quantity} 件</>}<span> · 不估算整批求购到账</span>
+            </p>}
+            {orderNum > 0 && !orderQuote && <p className="text-slate-400">手填求购按整批成交估算，未核验买单数量。</p>}
+            <div className="flex flex-wrap justify-between gap-2">
+              <span>目标折扣 {Number((targetDiscount*10).toFixed(2))} 折</span>
+              <span>达标最低挂牌价 <strong className="text-slate-100">{money(targetPrice)}</strong></span>
             </div>
-            <div className="text-xs text-slate-400">
-              目标折扣线：<span className="text-sky-400 font-mono">{(targetDiscount * 10).toFixed(1)} 折</span>
-            </div>
+            <details className="text-slate-400">
+              <summary className="cursor-pointer text-sky-300">手续费与保本价</summary>
+              <p className="mt-2">保本最低挂单价 {money(breakEven.buyerPays)}</p>
+              {routes.map(r => r.fee.sellerReceives > 0 && <p className="mt-1" key={r.name}>{r.name} · Steam 5% + 游戏费 {formatMoney(r.fee.steamFee,currency)} + {formatMoney(r.fee.publisherFee,currency)}</p>)}
+            </details>
           </div>
-        </div>
+        </section>
       </div>
 
-      {/* Target Wallet Budget Reverse Planner */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
-        <div className="flex items-center gap-2 mb-4">
-          <Target className="w-4 h-4 text-sky-400" />
-          <h3 className="text-sm font-semibold text-slate-100">目标余额预算反推（买游戏前规划）</h3>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+      <details className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+        <summary className="cursor-pointer text-sm font-semibold">目标余额预算反推</summary>
+        <div className="grid grid-cols-1 md:grid-cols-4 mt-4 gap-4 items-end">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
               目标 Steam 余额 ({currency})
             </label>
             <input
               type="number"
-              value={targetWallet}
+              min="0.01" step="0.01" value={targetWallet}
               onChange={(e) => setTargetWallet(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100"
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">预期挂刀折扣 (%)</label>
+            <label className="block text-xs text-slate-400 mb-1">预期折扣（折）</label>
             <input
               type="number"
-              value={planDiscount}
+              min="0.01" max="10" step="0.01" aria-label="预期折扣（折）" value={planDiscount}
               onChange={(e) => setPlanDiscount(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100"
             />
@@ -468,70 +396,17 @@ export const CalculatorView: React.FC<Props> = ({
           <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-4 py-2.5">
             <div className="text-xs text-slate-400">预计需投入现金</div>
             <div className="text-lg font-bold font-mono text-sky-400">
-              {formatMoney(neededCash, currency)}
+              {budgetValid ? formatMoney(neededCash, currency) : "—"}
             </div>
           </div>
           <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-4 py-2.5">
             <div className="text-xs text-slate-400 flex items-center gap-1">
-              比直充省下 <ArrowRight className="w-3 h-3" /> 建议拆分
+              比直充省下
             </div>
             <div className="text-lg font-bold font-mono text-emerald-400">
-              {formatMoney(savedAmount, currency)}
-              <span className="text-xs font-normal text-slate-400 ml-2">
-                建议 {suggestedSplit} 件主流品
-              </span>
+              {budgetValid ? formatMoney(targetWalletNum-neededCash,currency) : "—"}
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* Collapsible Manual 7-Day Drop Stress Test */}
-      <details className="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-        <summary className="cursor-pointer text-sm font-semibold text-slate-200 select-none">
-          手动 7 天跌价压力测试（离线参考）
-        </summary>
-        <div className="mt-3 overflow-x-auto">
-          {buyNum > 0 && sellNum > 0 ? (
-            <table className="w-full text-xs text-left">
-              <thead className="text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-2 pr-3">7 天后情景</th>
-                  <th className="py-2 px-3">预计 Steam 卖价</th>
-                  <th className="py-2 px-3">扣税实得</th>
-                  <th className="py-2 pl-3">最终挂刀比例</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70 font-mono">
-                {[0, 3, 5, 10, 15].map((dropPct) => {
-                  const futureSell = sellNum * (1 - dropPct / 100);
-                  const futureNet = calcFromBuyerPrice(futureSell, publisherRate).sellerReceives;
-                  const ratio = futureNet > 0 ? buyNum / futureNet : 0;
-                  return (
-                    <tr key={dropPct} className="hover:bg-slate-800/30">
-                      <td className="py-2 pr-3 font-sans text-slate-300">
-                        {dropPct === 0 ? "价格持平 (0%)" : `下跌 ${dropPct}%`}
-                      </td>
-                      <td className="py-2 px-3 text-slate-200">{formatMoney(futureSell, currency)}</td>
-                      <td className="py-2 px-3 text-slate-200">{formatMoney(futureNet, currency)}</td>
-                      <td
-                        className={`py-2 pl-3 font-bold ${
-                          ratio > 0 && ratio <= targetDiscount
-                            ? "text-emerald-400"
-                            : ratio <= 0.85
-                            ? "text-sky-400"
-                            : "text-amber-400"
-                        }`}
-                      >
-                        {ratio > 0 ? `${ratio.toFixed(3)} (${(ratio * 10).toFixed(2)} 折)` : "--"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          ) : (
-            <p className="text-xs text-slate-400">在上方填入买入价与 Steam 寄售价后自动生成跌价情景表。</p>
-          )}
         </div>
       </details>
     </div>

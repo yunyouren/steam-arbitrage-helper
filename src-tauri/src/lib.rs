@@ -6,6 +6,7 @@ mod fee;
 mod steam_api;
 mod steam_extensions;
 mod storage;
+mod ledger_backup;
 mod steam_inventory;
 mod steam_history;
 
@@ -46,16 +47,33 @@ fn export_ics_reminders(items: Vec<LedgerItem>) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn fetch_steam_order_book(
+    client: State<'_, SteamMarketClient>,
+    history: State<'_, steam_history::SteamHistoryClient>,
+    appid: u32,
+    market_hash_name: String,
+) -> Result<steam_api::OrderBook, String> {
+    client.order_book(appid, &market_hash_name, history.market_session()).await
+}
+
+#[tauri::command]
 async fn fetch_steam_market_price(
     client: State<'_, SteamMarketClient>,
     appid: u32,
     market_hash_name: String,
     currency: u32,
     force_refresh: bool,
+    with_book: Option<bool>,
+    history: State<'_, steam_history::SteamHistoryClient>,
 ) -> Result<MarketPriceResult, String> {
-    client
-        .fetch_price_overview(appid, &market_hash_name, currency, force_refresh)
-        .await
+    let mut result = client.fetch_price_overview(appid, &market_hash_name, currency, force_refresh).await?;
+    if with_book == Some(true) {
+        match client.order_book(appid, &market_hash_name, history.market_session()).await {
+            Ok(book) => result.book = Some(book),
+            Err(error) => result.book_error = Some(error),
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -115,15 +133,26 @@ fn cmd_open_folder(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn cmd_open_steam_market_history() -> Result<(), String> {
-    const URL: &str = "https://steamcommunity.com/market/#tabMyMarketHistory";
+    open_browser_url("https://steamcommunity.com/market/#tabMyMarketHistory")
+}
+
+#[tauri::command]
+fn cmd_open_csqaq_page(url: String) -> Result<(), String> {
+    match url.as_str() {
+        "https://csqaq.com/" | "https://docs.csqaq.com/doc-4588854" => open_browser_url(&url),
+        _ => Err("不支持的 CSQAQ 页面".into()),
+    }
+}
+
+fn open_browser_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let opener = "explorer.exe";
     #[cfg(target_os = "macos")]
     let opener = "open";
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let opener = "xdg-open";
-    std::process::Command::new(opener).arg(URL).spawn()
-        .map(|_| ()).map_err(|_| format!("没能打开默认浏览器，请手动打开 {URL}"))
+    std::process::Command::new(opener).arg(url).spawn()
+        .map(|_| ()).map_err(|_| format!("没能打开默认浏览器，请手动打开 {url}"))
 }
 
 #[tauri::command]
@@ -208,6 +237,7 @@ pub fn run() {
         .manage(csqaq::Csqaq::default())
         .manage(sales_history::SalesHistory::default())
         .invoke_handler(tauri::generate_handler![
+            steam_api::item_thumbnail,
             skinport::skinport_prices,
             steam_inventory::steam_public_cs2_inventory,
             steam_inventory::steam_my_cs2_inventory,
@@ -226,9 +256,12 @@ pub fn run() {
             sales_history::skinport_sales_history,
             calc_fee_from_buyer,
             calc_fee_from_received,
+            ledger_backup::ledger_backups,
+            ledger_backup::read_ledger_backup,
             load_app_state,
             save_app_state,
             export_ics_reminders,
+            fetch_steam_order_book,
             fetch_steam_market_price,
             cmd_get_steam_environment,
             cmd_set_steam_cef_port,
@@ -242,6 +275,7 @@ pub fn run() {
             cmd_open_in_steam,
             cmd_open_folder,
             cmd_open_steam_market_history,
+            cmd_open_csqaq_page,
             cmd_launch_steam_cef_debug,
             cmd_fetch_cef_targets,
             cmd_inject_cef_script,

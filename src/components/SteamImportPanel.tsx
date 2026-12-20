@@ -1,3 +1,4 @@
+import { reconcileInventory } from "../utils/portfolio";
 import { useEffect,useMemo,useRef,useState } from "react";
 import { ImageOff, LayoutGrid, List, ShieldAlert } from "lucide-react";
 import type { CurrencyCode,LedgerItem } from "../types";
@@ -34,10 +35,10 @@ function InvThumb({ src, alt, compact = false }: { src?: string | null; alt: str
   );
 }
 
-type Props={currency:CurrencyCode;items:LedgerItem[];onPrefill:(group:InventoryGroup,quotedPrice?:number|null)=>void;
+type Props={allLedger:LedgerItem[];currency:CurrencyCode;items:LedgerItem[];onPrefill:(group:InventoryGroup,quotedPrice?:number|null)=>void;
   onChange:(update:(rows:LedgerItem[])=>LedgerItem[])=>Promise<boolean>};
 
-export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
+export function SteamImportPanel({allLedger,currency,items,onPrefill,onChange}:Props) {
   const [tab,setTab]=useState<"inventory"|"purchases">("inventory");
   const [showOtherImports,setShowOtherImports]=useState(false);
   const [profile,setProfile]=useState("");
@@ -67,13 +68,24 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
   const [writing,setWriting]=useState(false);
   const [retry,setRetry]=useState<LedgerItem[]|null>(null);
   const saveLock=useRef(false);
+  const [incomplete,setIncomplete]=useState(false);
   const groups=useMemo(()=>groupInventory(inventory),[inventory]);
   const uniqueItems=useMemo(()=>new Set(items.map(i=>i.id)),[items]);
   const choices=preview?.rows.filter(r=>!uniqueItems.has(r.id))??[];
-  const list=groups.filter(g=>{
-    const q = search.trim().toLowerCase();
-    return g.name.toLowerCase().includes(q) || displayItemName(g.name, g.zh_name).toLowerCase().includes(q);
-  });
+  const [scope,setScope] = useState<"all"|"locked"|"ready"|"selected">("all");
+  const differences=useMemo(()=>reconcileInventory(groups,allLedger),[groups,allLedger]);
+  const groupKey = (g: InventoryGroup) => [g.name,g.trade_protected ? 1 : 0,g.unlock_at ?? ""].join("\x1f");
+  const query = search.trim().toLowerCase();
+  const matching = groups.filter(g => g.name.toLowerCase().includes(query) ||
+    displayItemName(g.name, g.zh_name).toLowerCase().includes(query));
+  const filters = [
+    { key:"all", title:"全部库存", rows:matching },
+    { key:"locked", title:"保护期", rows:matching.filter(g=>g.trade_protected) },
+    { key:"ready", title:"可上架", rows:matching.filter(g=>g.marketable && !g.trade_protected) },
+    { key:"selected", title:"已勾选", rows:matching.filter(g=>selectedInv.has(groupKey(g))) },
+  ] as const;
+  const list = filters.find(f=>f.key===scope)!.rows;
+  const hiddenCount = selectedInv.size - list.filter(g=>selectedInv.has(groupKey(g))).length;
 
   async function loadInventory(more=false, modeOverride?: "public" | "my") {
     if (invBusy.current)return;
@@ -85,7 +97,7 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
       invBusy.current=true;
       setBusy(true);
       setInvSource(useMode);
-      if(!more){setInventory([]);setLoaded(false);setNext(null);setSelectedInv(new Set());setInvQuotes({});}
+      if(!more){setScope("all");setSearch("");setValueProgress("");setInventory([]);setLoaded(false);setNext(null);setSelectedInv(new Set());setInvQuotes({});}
       const page = useMode === "my"
         ? await readMySteamInventory(more ? next : null)
         : await readPublicSteamInventory(id, more ? next : null);
@@ -93,6 +105,7 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
       setLoaded(true);
       setActiveId(id);
       const cap=(more?inventory.length:0)+page.items.length>=1000;
+      setIncomplete(prev=>(more&&prev)||!!page.protected_incomplete||!!page.skipped||!!(cap&&page.next));
       setNext(cap?null:page.next);
       const protectedCount = page.items.filter(a => a.trade_protected).length;
       setInventoryMsg("本页读取 "+page.items.length+" 条库存"+(protectedCount?"（含 "+protectedCount+" 条 7 天保护期饰品）":"")+(page.skipped?"，跳过 "+page.skipped+" 条字段不完整的项目":"")+
@@ -119,8 +132,6 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
   };
 
   const canValueOrLedger = (g: InventoryGroup) => g.marketable || !!g.trade_protected;
-  const groupKey = (g: InventoryGroup) => `${g.name}\x1f${g.trade_protected ? 1 : 0}\x1f${g.unlock_at ?? ""}`;
-
   async function runBatchValuation() {
     const targets = groups.filter((g) => canValueOrLedger(g) && selectedInv.has(groupKey(g)));
     const uniqueNames = [...new Set(targets.map((g) => g.name))];
@@ -234,8 +245,29 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
     {inventoryMsg&&<p role="status" className="text-xs text-sky-200">{inventoryMsg}</p>}
     {tab==="inventory"&&<>
       {loaded&&<>
+        {invSource==="my" && (next||incomplete ?
+          <p className="text-xs text-amber-300">库存未读全、保护期库存未核实或有跳过项目，暂不对账。</p> :
+          <details className="rounded-lg border border-slate-700 p-3 text-sm">
+            <summary className="cursor-pointer text-sky-300">库存与台账对账 · {differences.length} 种数量不符</summary>
+            <p className="my-2 text-xs text-slate-400">仅比较本次读取的 CS2 库存与本机全部币种未售、未上架持仓。请核对账号，差异不会自动改账。</p>
+            <div className="max-h-60 overflow-auto">{differences.map(r=><div key={r.name} className="flex justify-between gap-4 border-t border-slate-800 py-2">
+              <span title={r.name}>{displayItemName(r.name,r.zh)}</span>
+              <span className="whitespace-nowrap">库存 {r.actual} · 台账 {r.expected} · {r.actual>r.expected?"多":"少"} {Math.abs(r.actual-r.expected)}</span>
+            </div>)}</div>
+          </details>)}
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {filters.map(f=><button key={f.key} type="button" aria-pressed={scope===f.key}
+            onClick={()=>setScope(f.key)}
+            className="rounded-md px-3 py-2 text-slate-300 bg-slate-900 aria-pressed:bg-sky-900 aria-pressed:text-sky-100">
+            {f.title} <b className="ml-1 tabular-nums">{f.rows.length}</b>
+          </button>)}
+          {hiddenCount>0 && <span className="text-amber-300">另有 {hiddenCount} 组已选，计入批量估价</span>}
+          {(search||scope!=="all") && <button className="ml-auto text-sky-300" type="button"
+            onClick={()=>{setScope("all");setSearch("");}}>重置筛选</button>}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <input aria-label="筛选已读取的库存" value={search} onChange={e=>setSearch(e.target.value)}
+          <input type="search" aria-label="筛选已读取的库存" value={search} onChange={e=>setSearch(e.target.value)}
             placeholder="在已读取的库存中搜索" className="min-w-44 flex-1 rounded border border-slate-700 bg-slate-950 p-2 text-sm"/>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <div className="inline-flex rounded border border-slate-700 overflow-hidden mr-1">
@@ -250,13 +282,13 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
                 <List size={13} />
               </button>
             </div>
-            <button type="button" disabled={valuing} onClick={() => setSelectedInv(new Set(list.filter(canValueOrLedger).map(groupKey)))}
+            <button type="button" disabled={valuing} onClick={() => setSelectedInv(prev=>new Set([...prev,...list.filter(canValueOrLedger).map(groupKey)]))}
               className="rounded border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:border-sky-500 disabled:opacity-40">
-              全选可售/保护期
+              选中当前可估价项
             </button>
             <button type="button" disabled={valuing} onClick={() => setSelectedInv(new Set())}
               className="rounded border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:border-sky-500 disabled:opacity-40">
-              清空
+              全部取消
             </button>
             {valuing ? (
               <button type="button" onClick={() => { stopValuing.current = true; }}
@@ -299,7 +331,7 @@ export function SteamImportPanel({currency,items,onPrefill,onChange}:Props) {
         {invLayout === "grid" ? (
           <div className="max-h-[460px] overflow-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
             {list.length ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(152px,1fr))] gap-2.5">
                 {list.map((group) => {
                   const key = groupKey(group);
                   const q = invQuotes[group.name];

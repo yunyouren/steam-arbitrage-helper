@@ -1,3 +1,6 @@
+import { saveThumbnail } from "../utils/thumbCache";
+import { usePreference } from "./usePreference";
+import { BookStatus } from "./BookStatus";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { CurrencyCode, WatchItem } from "../types";
 import { asTradeTrial, asWatch, browseMarket, cases, compare, Pair, type MarketRow, type MarketSort, type Offer, type SalesHistory, type TrialStart } from "../utils/market";
@@ -10,13 +13,12 @@ import { domesticPlatforms, importDomestic, mergeDomestic, readDomestic, selectB
   type DomesticPlatform, type PlatformChoice } from "../utils/domesticMarket";
 import { buyFreshness, listingFreshness, freshnessLabels, providerFreshness } from "../utils/quoteFreshness";
 import { formatMoney } from "../utils/steamFee";
-import { fetchSteamMarketPrice, skinportPrices, skinportSalesHistory, csqaqWatchBook, csqaqQuotes, csqaqSetToken, csqaqCredentialStatus, csqaqRanking } from "../utils/tauriBridge";
-import { blendCsqaq, saleEstimates, type CsqaqQuote, type WatchBook } from "../utils/csqaq";
+import { fetchSteamMarketPrice, skinportPrices, skinportSalesHistory, csqaqWatchBook, csqaqQuotes, type CsqaqCredentialStatus, csqaqRanking } from "../utils/tauriBridge";
+import { directBid, blendCsqaq, saleEstimates, type CsqaqQuote, type WatchBook } from "../utils/csqaq";
 import { platformProductLink, rankDiscount, rankingFilters, rankMarketRows, sortHangdao,
   type HangdaoSort, type RankingBatch, type RankingFilters } from "../utils/hangdao";
 
 const MarketDetail = lazy(() => import("./MarketDetail").then(m=>({default:m.MarketDetail})));
-const CsqaqHistory = lazy(() => import("./CsqaqHistory").then(m=>({default:m.CsqaqHistory})));
 const EMPTY_SAMPLES: import("../utils/marketTrend").MarketSample[] = [];
 
 interface Props {
@@ -27,72 +29,47 @@ interface Props {
   onTrial: (trial: TrialStart) => void;
   unlockingToday: number;
   openLedger: () => void;
+  credential: CsqaqCredentialStatus | null;
+  openSettings: () => void;
+  onBusyChange: (busy: boolean) => void;
   active: boolean;
   target: number;
 }
 
-export function MarketView({ currency, now, watch, add, onTrial, active, target, unlockingToday, openLedger }: Props) {
+export function MarketView({ currency, now, watch, add, onTrial, active, target, unlockingToday, openLedger,
+  credential, openSettings, onBusyChange }: Props) {
   const [pairs,setPairs] = useState<Record<string,Pair>>({});
-  const [csEnabled,setCsEnabled]=useState(false);
-  const [rememberToken,setRememberToken]=useState(true);
-  const [canRememberToken,setCanRememberToken]=useState(false);
-  const [credentialReady,setCredentialReady]=useState(false);
-  const [savedToken,setSavedToken]=useState(false);
-  const [tokenReadError,setTokenReadError]=useState(false);
+  const csEnabled = currency === "CNY" && !!credential?.enabled;
   const [csQuotes,setCsQuotes]=useState<Record<string,CsqaqQuote>>({});
   const [csBooks,setCsBooks]=useState<Record<string,WatchBook>>({});
   const [csMessage,setCsMessage]=useState("");
-  const [changingToken,setChangingToken]=useState(false);
   const [loadingBid,setLoadingBid]=useState<string|null>(null);
   const verifying=useRef(false);
   const [bidMessage,setBidMessage]=useState<{name:string;text:string}|null>(null);
-  const tokenBox=useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (currency!=="CNY") return;
-    let active = true;
-    void csqaqCredentialStatus().then(status => {
-      if (!active) return;
-      setCredentialReady(true);
-      setCsEnabled(status.enabled);
-      setSavedToken(status.remembered);
-      setTokenReadError(!!status.storage_error);
-      setCanRememberToken(status.can_remember);
-      setRememberToken(status.can_remember && (!status.enabled || status.remembered));
-      if (status.storage_error) setCsMessage(status.storage_error);
-    }, error => { if (active) {setCsMessage(String(error));setCredentialReady(true);} });
-    return () => { active = false; };
-  },[currency]);
   const [domestic,setDomestic] = useState(readDomestic);
   const latestDomestic = useRef(domestic);
-  const [choice,setChoice] = useState<PlatformChoice>(currency==="CNY"?"国内最低":"Skinport");
+  const [choice,setChoice] = usePreference<PlatformChoice>("market-source-"+currency, currency==="CNY"?"国内最低":"Skinport", v=>v==="Skinport" || (currency==="CNY" && ["国内最低","BUFF","悠悠有品"].includes(v)));
   const [importOpen,setImportOpen] = useState(false);
   const [importPlatform,setImportPlatform] = useState<DomesticPlatform>("BUFF");
   const [importText,setImportText] = useState("");
   const [importError,setImportError] = useState("");
   const [busy,setBusy] = useState(false);
   const [query,setQuery] = useState("");
-  const [scope,setScope]=useState<"rank"|"local">(currency==="CNY"?"rank":"local");
+  const [scope,setScope]=usePreference<"rank"|"local">("market-tab-"+currency, currency==="CNY"?"rank":"local", v=>v==="local" || (currency==="CNY" && v==="rank"));
   const [rankPage,setRankPage]=useState<{data:RankingBatch;applied:RankingFilters}|null>(null);
   const [attempted,setAttempted]=useState<ReadonlySet<string>>(()=>new Set());
   const [rankBusy,setRankBusy]=useState(false);
   const [rankError,setRankError]=useState("");
-  const [rankEpoch,setRankEpoch]=useState(0);
   const rankRequest=useRef(false);
   const firstRank=useRef(false);
-  const [minCost,setMinCost]=useState("");
-  const [only,setOnly] = useState(false);
+  const [minCost,setMinCost]=usePreference<string>("market-minCost-"+currency, "");
+  const [only,setOnly] = usePreference<boolean>("market-only-"+currency, false);
   const [advanced,setAdvanced]=useState(false);
-  const [onlyFresh,setOnlyFresh] = useState(false);
-  const [maxCost,setMaxCost] = useState("");
-  const [minVolume,setMinVolume] = useState("");
-  const [sort,setSort] = useState<HangdaoSort>(currency==="CNY"?"bid":"discount");
+  const [onlyFresh,setOnlyFresh] = usePreference<boolean>("market-onlyFresh-"+currency, false);
+  const [maxCost,setMaxCost] = usePreference<string>("market-maxCost-"+currency, "");
+  const [minVolume,setMinVolume] = usePreference<string>("market-minVolume-"+currency, "");
+  const [sort,setSort] = usePreference<HangdaoSort>("market-sort-"+currency, currency==="CNY"?"bid":"discount", v=>["bid","discount","volume","buy"].includes(v));
   const [selected,setSelected] = useState<string|null>(null);
-  const [historyItem,setHistoryItem] = useState<string|null>(null);
-  const historyArea = useRef<HTMLDivElement>(null);
-  useEffect(()=>{
-    if(historyItem && historyItem===selected) historyArea.current?.scrollIntoView({block:"start"});
-    else if(historyItem) setHistoryItem(null);
-  },[selected,historyItem]);
   const [trends,setTrends] = useState(readTrends);
   const [history,setHistory] = useState<SalesHistory|null>(null);
   const [historyBusy,setHistoryBusy] = useState(false);
@@ -116,7 +93,7 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
     const options=currency==="CNY"?blendCsqaq(book?.quotes??csQuotes[name],domestic[name],rankingTime):undefined;
     const pair:Pair = {...base, offer:selectBuyQuote(choice,options,base.offer,rankingTime),
       skinportError: choice==="Skinport" ? base.skinportError : undefined,
-      bid: currency==="CNY" ? book?.bid??null : null};
+      bid: directBid(base.steam?.book,currency,rankingTime) ?? (currency==="CNY" ? book?.bid??null : null)};
     if(book&&listingFreshness(base,rankingTime)!=="fresh"){
       pair.steam={appid:730,currency:23,market_hash_name:name,lowest_price:book.steam_listing,volume:book.steam_volume,
         lowest_price_raw:null,median_price:null,median_price_raw:null,from_cache:false,fetched_at:book.quotes.fetched_at};
@@ -157,14 +134,17 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
   const savedNames=useMemo(()=>new Set(watch.filter(w=>w.currency===currency&&w.appid===730).map(w=>w.name)),[watch,currency]);
   const detail=rows.find(row=>row.name===selected);
   const detailRank=useRank&&selected?rankByName.get(selected):undefined;
-  const resetFilters=()=>{setOnly(false);setOnlyFresh(false);setMinCost("");setMaxCost("");setMinVolume("");setQuery("");setSort(currency==="CNY"?"bid":"discount");};
+  const resetFilters=()=>{setOnly(false);setOnlyFresh(false);setMinCost("");setMaxCost("");setMinVolume("");setQuery("");setSort(choice==="Skinport"?"discount":"bid");};
   async function loadRanking(filters:RankingFilters) {
-    if(rankRequest.current||!canRank||busy||changingToken||verifying.current)return;
+    if(rankRequest.current||!canRank||busy||verifying.current)return;
     rankRequest.current=true;
     setRankBusy(true);
     setRankError("");
     try{
       const data=await csqaqRanking(filters);
+      for (const row of data.rows) {
+        if (row.image_url && savedNames.has(row.name)) saveThumbnail("730:"+row.name,row.image_url);
+      }
       setRankPage({data,applied:filters});
       setAttempted(new Set());
       setStatus("");
@@ -175,12 +155,25 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
     }catch(e){setRankError(String(e));}
     finally{rankRequest.current=false;setRankBusy(false);}
   }
+  useEffect(() => {
+    onBusyChange(busy || rankBusy || !!loadingBid);
+  }, [busy, rankBusy, loadingBid, onBusyChange]);
+  useEffect(() => {
+    setCsQuotes({});
+    setCsBooks({});
+    setCsMessage("");
+    setBidMessage(null);
+    setRankPage(null);
+    setRankError("");
+    setAttempted(new Set());
+    firstRank.current = false;
+  }, [credential]);
   useEffect(()=>{
     if(active&&canRank&&!firstRank.current&&!invalidFilters){
       firstRank.current=true;
       void loadRanking(draft);
     }
-  },[active,canRank,rankEpoch]);
+  },[active,canRank,credential]);
   useEffect(()=>{
     if(useRank&&detail?.pair.offer){
       const {name,pair}=detail;
@@ -199,32 +192,8 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
       return next;
     });
   }
-  async function setCredential(clear=false) {
-    if(!credentialReady||changingToken||busy||loadingBid||rankBusy)return;
-    const token=clear?null:tokenBox.current?.value.trim()??"";
-    if(token===""){setCsMessage("请输入 CSQAQ API 令牌（只在本机输入）");return;}
-    setChangingToken(true);
-    try{
-      const credential=await csqaqSetToken(token,rememberToken && canRememberToken);
-      if(tokenBox.current)tokenBox.current.value="";
-      setCsEnabled(credential.enabled);
-      setSavedToken(credential.remembered);
-      setTokenReadError(false);
-      setCsQuotes({});
-      setCsBooks({});
-      setBidMessage(null);
-      setRankPage(null);
-      setRankError("");
-      firstRank.current=false;
-      setRankEpoch(x=>x+1);
-      setCsMessage(credential.enabled
-        ? (credential.remembered ? "已记住令牌，下次打开会自动启用。" : "仅本次运行启用，退出后不会保留。")+"刷新行情时校验权限。"
-        : "已从本机清除令牌，国内平台恢复手录／导入。");
-    }catch(e){setCsMessage(String(e));}
-    finally{setChangingToken(false);}
-  }
   async function verifyBooks(names:string[]) {
-    if (!csEnabled||currency!=="CNY"||verifying.current||changingToken||busy||rankBusy||!names.length) return;
+    if (!csEnabled||currency!=="CNY"||verifying.current||busy||rankBusy||!names.length) return;
     verifying.current=true;
     setBidMessage(null);
     let verified=0;
@@ -300,7 +269,7 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
   }
 
   async function refresh(names: string[]) {
-    if (busy || changingToken || verifying.current) return;
+    if (busy || verifying.current) return;
     setBusy(true);
     cancel.current = false;
     let done = 0;
@@ -334,7 +303,7 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
           } catch (err) {setBidMessage({name,text:String(err)});}
         }
         try {
-          pair.steam = await fetchSteamMarketPrice(730, name, currency, true);
+          pair.steam = await fetchSteamMarketPrice(730, name, currency, true, true);
           if (pair.steam.appid !== 730 || pair.steam.market_hash_name !== name || pair.steam.currency !== (currency==="CNY"?23:1)) {
             pair.steam=undefined;
             pair.error="Steam 返回的饰品或币种不匹配";
@@ -362,44 +331,61 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
     finally { setBusy(false); }
   }
 
-  return <section className="text-slate-200 space-y-4" onKeyDown={e=>{
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!active) return;
+    function shortcut(e: KeyboardEvent) {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing ||
+        document.querySelector("dialog[open]") ||
+        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))) return;
+      e.preventDefault();
+      searchBox.current?.select();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [active]);
+
+  return <section className="market-view text-slate-200 space-y-3" onKeyDown={e=>{
     if (e.key!=="Escape" || e.defaultPrevented || !detail) return;
-    if (historyItem===detail.name) {setHistoryItem(null);closeButton.current?.focus();}
-    else closeDetail();
+    closeDetail();
   }}>
     <header className="flex justify-between items-center gap-3">
       <div><h2 className="font-bold text-xl">挂刀排行</h2>
-        <p className="text-xs text-slate-400 mt-2">先比买入成本与两种 Steam 卖出折扣 · {currency}</p>
+        <p className="text-xs text-slate-400 mt-2">{currency} · 买入成本 ÷ Steam 扣费后到账，比例越低越好</p>
       </div>
       {canRank ? <button className="bg-sky-400 text-slate-950 font-semibold rounded-lg px-4 py-2 text-sm disabled:opacity-50"
-        disabled={rankBusy||busy||changingToken||!!loadingBid||invalidFilters} onClick={()=>{void loadRanking(draft);}}>{rankBusy?"查询排行中…":"刷新排行"}</button>
+        disabled={rankBusy||busy||!!loadingBid||invalidFilters} onClick={()=>{void loadRanking(draft);}}>{rankBusy?"查询排行中…":"刷新排行"}</button>
         : <button className="bg-sky-400 text-slate-950 font-semibold rounded-lg px-4 py-2 cursor-pointer text-sm disabled:opacity-50"
           disabled={!busy&&!visible.length}
           onClick={() => busy ? cancel.current = true : refresh(visible.slice(0,12).map(c=>c.name))}>
           {busy ? "停止查询" : "刷新当前 "+Math.min(12,visible.length)+" 件"}
         </button>}
     </header>
-    {currency==="CNY"&&<div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2 text-sm">
+    <div className="market-tabs">
+    {currency==="CNY"&&<div className="flex flex-wrap items-center gap-2  text-sm">
       <button disabled={rankBusy||busy} aria-pressed={scope==="rank"} onClick={()=>{setScope("rank");setSelected(null);if(choice==="Skinport")setChoice("国内最低");}}
         className="rounded-md px-3 py-1.5 aria-pressed:bg-sky-900 aria-pressed:text-sky-100">CSQAQ 挂刀排行</button>
       <button disabled={rankBusy||busy} aria-pressed={scope==="local"} onClick={()=>{setScope("local");setSelected(null);}}
         className="rounded-md px-3 py-1.5 aria-pressed:bg-sky-900 aria-pressed:text-sky-100">常用与手录</button>
 
     </div>}
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-800 pb-2 text-xs text-slate-400">
+    <div className="flex flex-wrap items-center gap-x-3 ml-auto gap-y-2  text-xs text-slate-400">
       <button className="rounded px-1 py-1 text-slate-300 aria-pressed:bg-emerald-950" aria-pressed={only}
         onClick={()=>setOnly(value=>!value)}>当前达标 <strong className="ml-1 text-emerald-300">{validCount}</strong></button>
       <span>可比价 <strong className="ml-1 tabular-nums text-slate-100">{ready.size}/{rows.length}</strong></span>
-      <button className="ml-auto rounded px-1 py-1 text-slate-300" onClick={openLedger}>今天将解冻 <strong className="ml-1 text-amber-300">{unlockingToday}</strong></button>
+      <button className="rounded px-1 py-1 text-slate-300" onClick={openLedger}>今天将解冻 <strong className="ml-1 text-amber-300">{unlockingToday} 件</strong></button>
     </div>
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-900 bg-sky-950/30 p-3 text-xs">
+    </div>
+    <div className="flex flex-wrap items-center gap-2 text-xs market-sources">
       <span className="text-slate-300">买入来源</span>
       {(currency==="CNY"?["国内最低",...domesticPlatforms,"Skinport"] as const:["Skinport"] as const).map(platform=>
         <button key={platform} aria-pressed={choice===platform} disabled={busy||rankBusy}
           className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 aria-pressed:border-sky-400 aria-pressed:bg-sky-900"
-          onClick={()=>{setChoice(platform);setSelected(null);if(platform==="Skinport")setScope("local");}}>{platform}</button>)}
+          onClick={()=>{setChoice(platform);setSelected(null);if(platform==="Skinport"){setScope("local");if(sort==="bid")setSort("discount");}}}>{platform}</button>)}
       {currency==="CNY"?<button className="ml-auto rounded-md border border-sky-700 px-3 py-1.5 text-sky-200" aria-expanded={importOpen}
-        onClick={()=>setImportOpen(x=>!x)}>{importOpen?"收起报价导入":"录入／批量导入国内报价"}</button>:<span className="text-slate-400">切换 CNY 使用 BUFF 或悠悠有品，报价不做自动换汇。</span>}
+        onClick={()=>setImportOpen(x=>!x)}>{importOpen?"收起报价导入":"导入报价"}</button>:<span className="text-slate-400">切换 CNY 使用 BUFF 或悠悠有品，报价不做自动换汇。</span>}
+      {currency==="CNY" && <button aria-haspopup="dialog" onClick={openSettings}
+        className="rounded-md px-2 py-1.5 text-sky-300 hover:bg-sky-950 hover:underline">CSQAQ 设置</button>}
       {currency==="CNY"&&importOpen&&<div className="w-full space-y-2 border-t border-sky-900 pt-2">
         <label className="flex items-center gap-2">导入平台<select value={importPlatform} onChange={e=>setImportPlatform(e.target.value as DomesticPlatform)}
           className="rounded border border-slate-700 bg-slate-950 px-2 py-1">{domesticPlatforms.map(p=><option key={p}>{p}</option>)}</select></label>
@@ -411,30 +397,23 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
         <button onClick={importPrices} className="rounded bg-sky-500 px-3 py-2 font-semibold text-slate-950">保存导入报价</button>
       </div>}
     </div>
-    {currency==="CNY"&&<details className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-xs">
-      <summary className="cursor-pointer font-semibold text-sky-200">CSQAQ 只读报价 · {csEnabled?(savedToken?"已记住令牌":"仅本次启用"):"未启用"}</summary>
-      <p className="my-2 text-slate-400">在 CSQAQ 绑定本机 IP，再在这里填写令牌。令牌默认保存在 Windows 凭据库。<a href="https://docs.csqaq.com/doc-4588854" target="_blank" rel="noreferrer" className="ml-1 text-sky-300 underline">官方接入指南 ↗</a></p>
-      <form onSubmit={e=>{e.preventDefault();void setCredential();}} className="flex flex-wrap items-center gap-2">
-        <input ref={tokenBox} type="password" autoComplete="off" spellCheck={false} aria-label="CSQAQ API 令牌" placeholder="仅本机输入 API 令牌"
-          className="min-w-[12rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-2" />
-        <button disabled={!credentialReady||busy||rankBusy||changingToken||!!loadingBid} className="rounded bg-sky-500 px-3 py-2 font-semibold text-slate-950 disabled:opacity-50">启用只读报价</button>
-        {(csEnabled||tokenReadError)&&<button type="button" disabled={busy||rankBusy||changingToken||!!loadingBid} onClick={()=>{void setCredential(true);}}
-          className="rounded border border-slate-700 px-3 py-2 disabled:opacity-50">清除令牌</button>}
-        <label className="flex w-full items-center gap-2 text-slate-300">
-          <input type="checkbox" checked={rememberToken && canRememberToken}
-            disabled={!canRememberToken||changingToken} onChange={e=>setRememberToken(e.target.checked)}/>
-          在此电脑记住令牌
-        </label>
-      </form>
-    </details>}
-    {csMessage&&<p role="status" className="break-words text-xs text-sky-200">{csMessage}</p>}
-    <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/60 p-3">
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="text-xs text-slate-400">饰品搜索
-          <input value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索武器箱" placeholder="中文或英文名"
+    {wantsRank && credential && !csEnabled && <p className="text-xs text-slate-400">
+      未启用 CSQAQ，当前展示常用饰品。<button className="text-sky-300 hover:underline" disabled={busy || rankBusy}
+        onClick={()=>{setScope("local");setChoice("Skinport");setSort("discount");setSelected(null);}}>切换至免令牌 Skinport 比价</button>
+    </p>}
+    {currency==="CNY" && (csMessage || credential?.storage_error) && <p role="status" className="break-words text-xs text-sky-200">
+      {csMessage || credential?.storage_error}
+      <button onClick={openSettings} className="ml-2 text-sky-300 underline">去设置</button>
+    </p>}
+    <div className="market-tools">
+      <div className="grid gap-2 grid-cols-[1.25fr_1fr]">
+        <label className="text-xs text-slate-400"><span className="sr-only">饰品搜索</span>
+          <input type="search" ref={searchBox} onKeyDown={e=>{
+            if(e.key==="Escape" && query){e.preventDefault();e.stopPropagation();setQuery("");}
+          }} value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索武器箱" placeholder="搜索中文或英文名    /"
             className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100"/>
         </label>
-        <label className="text-xs text-slate-400">排序
+        <label className="text-xs text-slate-400"><span className="sr-only">排序</span>
           <select value={sort} onChange={e=>setSort(e.target.value as HangdaoSort)}
             className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100">
             <option value="bid">最高求购折扣低优先</option><option value="discount">挂牌折扣低优先</option><option value="volume">{useRank?"本页日成交量高优先":"日成交量高优先"}</option><option value="buy">买入单价低优先</option>
@@ -468,7 +447,9 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
       {invalidFilters&&<p role="alert" className="text-xs text-amber-300">请检查预算上下限和日成交量。</p>}
     </div>
     {status&&<p role="status" className="text-sky-300 text-xs break-words">{status}</p>}
-    {rankError&&canRank&&<p role="alert" className="text-xs text-amber-300">{rankError}。常用与手录仍可用。</p>}
+    {rankError&&canRank&&<p role="alert" className="text-xs text-amber-300">{rankError}。常用与手录仍可用。
+      {rankError.includes("未授权") && <button onClick={openSettings} className="ml-2 text-sky-300 underline">去设置</button>}
+    </p>}
     {canRank&&editedFilters&&<p className="text-xs text-amber-300">有未应用的条件，点击「刷新排行」更新。</p>}
     {useRank&&<div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-400">
       <span>第 {rankPage.applied.page} 页 · {rankPage.applied.platforms==="BUFF-YYYP"?"BUFF／悠悠有品":rankPage.applied.platforms==="YYYP"?"悠悠有品":"BUFF"} ·
@@ -483,36 +464,35 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
           onClick={()=>{void loadRanking({...rankPage.applied,page:rankPage.applied.page+1});}}>下一页</button>
       </div>
     </div>}
-    {active && detail && historyItem===detail.name && <div ref={historyArea} className="scroll-mt-3">
-      <Suspense fallback={<p role="status" className="p-4 text-sm text-slate-300">正在加载历史图表…</p>}>
-        <CsqaqHistory key={detail.name} name={detail.name} label={detail.label} enabled={csEnabled}
-          close={()=>{setHistoryItem(null);closeButton.current?.focus();}}/>
-      </Suspense>
-    </div>}
     <div className={detail?"grid gap-3 min-[1320px]:grid-cols-[minmax(0,1fr)_minmax(360px,37%)]":"grid min-w-0"}>
       {detail&&<Suspense fallback={<p role="status" className="p-3 text-sm text-slate-300">正在加载饰品详情…</p>}><MarketDetail row={detail} currency={currency} now={rankingTime} close={closeDetail} closeButton={closeButton}
         busy={busy||rankBusy||!!loadingBid} refresh={()=>{if(useRank)void verifyBooks([detail.name]);else void refresh([detail.name]);}} trial={()=>startTrial(detail)}
         history={history} historyBusy={historyBusy} historyError={historyError} loadHistory={()=>{void loadHistory();}}
-        openChart={currency==="CNY"?()=>{if(historyItem===detail.name) historyArea.current?.scrollIntoView({block:"start"}); else setHistoryItem(detail.name);}:undefined}
+        openSettings={openSettings}
         samples={trends[trendKey(currency,detail.name,detail.pair.offer?.platform??(choice==="Skinport"?"Skinport":choice))]??EMPTY_SAMPLES}
         domestic={domestic[detail.name]} domesticEffective={blendCsqaq(csBooks[detail.name]?.quotes??(detailRank?{...detailRank.buy_quotes,source_at:detailRank.source_at}:csQuotes[detail.name]),domestic[detail.name],rankingTime)}
         choice={useRank?(detail.pair.offer?.platform??"国内最低"):choice} onDomesticSave={offer=>{
           saveQuotes([[detail.name,offer]]);
           if(useRank){setScope("local");setChoice(offer.platform??"国内最低");resetFilters();setStatus("已切换到常用与手录。");}
         }}
-        bidEnabled={csEnabled&&currency==="CNY"} bidBusy={!!loadingBid||busy||rankBusy||changingToken}
+        bidEnabled={csEnabled&&currency==="CNY"} bidBusy={!!loadingBid||busy||rankBusy}
         bidMessage={bidMessage?.name===detail.name?bidMessage.text:""}/></Suspense>}
-    <div className="min-w-0 self-start overflow-x-auto rounded-lg border border-slate-800">
+    <div className="market-scroll min-w-0 self-start overflow-auto rounded-lg border border-slate-800">
       <table aria-label="挂刀排行结果" className="w-full min-w-[620px] text-xs text-right tabular-nums">
         <thead className="bg-slate-900 text-slate-400"><tr>
-          {["饰品","从哪买／买入价","Steam 挂牌到手／折扣","最高求购到手／折扣","Steam 日成交","操作"].map((title,i) =>
-            <th key={title} className={"font-medium whitespace-nowrap px-2 py-3 "+(!i ? "text-left pl-4" : "")}>{title}</th>)}
+          {(["饰品","买入价","挂牌折扣","求购折扣","日成交","操作"] as const).map((title,i) => {
+            const key = ([null,"buy","discount","bid","volume",null] as const)[i];
+            return <th key={title} scope="col" aria-sort={key===sort ? (key==="volume"?"descending":"ascending") : undefined}
+              className={"font-medium whitespace-nowrap px-2 py-3 "+(!i ? "text-left pl-4" : "")}>
+              {key ? <button className="hover:text-sky-200" title={key==="volume"?"按日成交量从高到低":"按买价或折扣从低到高"} onClick={()=>setSort(key)}>{title}{key===sort ? key==="volume"?" ↓":" ↑":""}</button> : title}
+            </th>;
+          })}
         </tr></thead>
         <tbody>{visible.map((row,index) => {
           const {name,label,imageUrl,pair,ratio}=row;
           const rates=saleEstimates(pair,currency,rankingTime);
           const result=(metric:typeof rates.list,rawPrice:number|null|undefined)=>metric ? <>
-            <div className="font-semibold text-slate-100">{money(metric.net)}</div>
+            <div className="text-slate-400">{money(metric.net)}</div>
             <div className={metric.ratio!==null&&metric.ratio<=target?"font-bold text-emerald-300":"font-semibold text-slate-300"}>
               {metric.ratio!==null?(metric.ratio*10).toFixed(2)+" 折":"折扣 —"}</div>
           </> : rawPrice&&rawPrice>0 ? <span className="text-slate-400">参考 {money(rawPrice)}</span> : <span className="text-slate-500">—</span>;
@@ -527,13 +507,13 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
           return <tr key={name} className={"cursor-pointer border-t border-slate-800 hover:bg-slate-900 "+(name===selected?"bg-sky-950/60":"")}
             onClick={e=>{if(!(e.target as HTMLElement).closest("button,a,input"))setSelected(name);}}>
             <td className="pl-3 py-2.5 text-left max-w-56 break-words">
-              <div className="flex items-center gap-2">
-                <ItemThumbnail source={itemArt(name,imageUrl)}/>
+              <div className="market-name flex items-center gap-2">
+                <ItemThumbnail name={name} cache={false} source={itemArt(name,imageUrl)}/>
                 <div className="min-w-0">
                   <button ref={el=>{if(el)selectionControls.current.set(name,el);else selectionControls.current.delete(name);}}
                     aria-expanded={name===selected} aria-controls={name===selected?"market-detail":undefined}
                     onClick={()=>setSelected(name)} className="text-left font-semibold text-sm text-sky-200 hover:underline">{label}</button>
-                  <span className="block text-slate-400"><span className="text-slate-500">#{index+1} · </span>{name}</span>
+                  <span title={name} className="block truncate max-w-40 text-slate-400"><span className="text-slate-500">#{index+1} · </span>{name}</span>
                   {pair.error && <p className="text-amber-300">{pair.error}</p>}
                 </div>
               </div>
@@ -545,18 +525,21 @@ export function MarketView({ currency, now, watch, add, onTrial, active, target,
                 {buyState!=="fresh"&&" "+freshnessLabels[buyState]}
               </div></> : choice!=="Skinport"?"未录价":pair.skinportError?"查询失败":pair.steam||pair.error?"暂无库存报价":"待查询"}</td>
             <td className="px-2 py-2">{result(rates.list,pair.steam?.lowest_price)}</td>
-            <td className="px-2 py-2">{result(rates.bid,pair.bid?.price)}</td>
+            <td className="px-2 py-2">{result(rates.bid,pair.bid?.price)}
+              {rates.bid && pair.bid?.directCurrency && <div className="text-[11px] text-slate-400">该价求购 {pair.bid.quantity ?? "未知"}</div>}
+              {!rates.bid && (pair.steam?.book || pair.steam?.book_error) && <BookStatus book={pair.steam.book} error={pair.steam.book_error} now={rankingTime} matched={false}/>}
+            </td>
             <td className="px-2 py-2">{showVolume?<>
               <span className="text-slate-200">{steamVolume.toLocaleString("zh-CN")}</span>
               {useRank&&<span className="block text-[10px] text-slate-400">快照</span>}
             </>:"—"}</td>
-            <td className="px-2 whitespace-nowrap">
+            <td className="market-actions px-2">
               {!useRank&&<button disabled={busy} className="cursor-pointer text-sky-300 disabled:opacity-40" onClick={() => refresh([name])}>查询</button>}
-              {useRank&&!canCompare&&<button disabled={!!loadingBid||rankBusy||changingToken} className="cursor-pointer text-sky-300 disabled:opacity-40"
+              {useRank&&!canCompare&&<button disabled={!!loadingBid||rankBusy} className="cursor-pointer text-sky-300 disabled:opacity-40"
                 onClick={()=>{void verifyBooks([name]);}}>{loadingBid===name?"核价中…":"核价"}</button>}
               <button className="ml-3 cursor-pointer font-semibold text-emerald-300" onClick={() => startTrial(row)}>{valid?"试算":"手填试算"}</button>
               <button className="ml-3 cursor-pointer text-sky-300 disabled:text-slate-500" disabled={!valid || saved} onClick={() => {
-                try { add(asWatch(name,pair,currency)); } catch (e) { setStatus(String(e)); }
+                try { add({...asWatch(name,pair,currency),icon_url:itemArt(name,imageUrl)?.thumb}); } catch (e) { setStatus(String(e)); }
               }}>{saved ? "已自选" : "加自选"}</button>
             </td>
           </tr>;

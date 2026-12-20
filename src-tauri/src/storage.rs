@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LedgerItem {
     pub currency: Option<String>,
     pub publisher_rate: Option<f64>,
@@ -60,6 +60,8 @@ pub struct WatchItem {
     pub cost_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_bid: Option<crate::csqaq::SteamBid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_book: Option<crate::steam_api::OrderBook>,
     pub rate: f64,
     pub history: Vec<Quote>,
     pub error: Option<String>,
@@ -137,6 +139,13 @@ impl StateFile {
         if read_snapshot(&self.path)? != self.snapshot {
             return Err("台账已被其他程序修改，本次未写入。请关闭旧版本并重开本程序。".into());
         }
+        let previous = self.load()?;
+        if !previous.ledger.is_empty() {
+            crate::ledger_backup::snapshot(&self.path, &previous, true)?;
+            if previous.ledger != data.ledger {
+                crate::ledger_backup::snapshot(&self.path, &previous, false)?;
+            }
+        }
         let bytes = serde_json::to_vec_pretty(data).map_err(|e| format!("序列化失败: {e}"))?;
         let tmp = self.path.with_extension("new.tmp");
         fs::write(&tmp, &bytes).map_err(|e| format!("写入本地数据失败: {e}"))?;
@@ -173,6 +182,7 @@ impl StateStore {
         }
         let store = StateFile::open(&dir)?;
         let data = store.load()?;
+        crate::ledger_backup::snapshot(&store.path,&data,true)?;
         *slot = Some(store);
         Ok(data)
     }
@@ -290,7 +300,7 @@ mod tests {
         }
         state.watchlist.push(WatchItem {
             id: "a".into(), currency: "USD".into(), name: "Example".into(), zh_name: None,
-            appid: 730, rate: 0.1, cost: 78.0, cost_source: None, cost_fetched_at: None, cost_error: None, watch_bid: None, error: None,
+            appid: 730, rate: 0.1, cost: 78.0, cost_source: None, cost_fetched_at: None, cost_error: None, watch_bid: None, steam_book: None, error: None,
             target_sell_price: Some(120.0), stop_loss_price: Some(90.0), icon_url: Some("example-icon".into()),
             history: vec![Quote {provider: None, time: "2026-01-01T00:00:00Z".into(), price: 115.0, volume: None}],
         });

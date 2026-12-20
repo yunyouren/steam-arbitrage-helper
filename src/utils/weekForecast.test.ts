@@ -1,3 +1,4 @@
+import { matchesHistoryCurrency } from "./tauriBridge";
 import { expect, it } from "vitest";
 import { beijingDay, dailySeries, dayLabel, DAY_MS, fitAtOrigin, forecastWeek, type WeekHistory } from "./weekForecast";
 import type { ChartPoint } from "./csqaqHistory";
@@ -79,4 +80,29 @@ it("refuses stale, sparse or too-short history rather than making a numeric pred
   expect(sparse.reason).toContain("21 天");
   const short=forecastWeek({...history,bid:history.bid.slice(-36)},now,"bid");
   expect(short.reason).toContain("至少需要 8 组");
+});
+
+it("does not use final holdout outcomes to veto the selected model", () => {
+  const before = forecastWeek(history,now,"listing").forecast!;
+  const plateau = points(i => 2*Math.exp(Math.min(i, 131)*.007));
+  const after = forecastWeek({...history,listing:plateau},now,"listing").forecast!;
+  expect(before.model).toBe("trend");
+  expect(after.model).toBe(before.model);
+  expect(after.fallback).toBe(false);
+  expect(after.testedMae).toBeGreaterThan(after.baselineMae);
+  expect(after.selectionCases).toBeLessThan(after.calibrationCases);
+});
+
+it("targets the remaining lock period and rejects elapsed unlock dates", () => {
+  expect(forecastWeek(history, now, "listing", today+2).forecast?.targetDay).toBe(today+2);
+  expect(forecastWeek(history, now, "listing", today).forecast?.targetDay).toBe(today);
+  expect(forecastWeek(history, now, "listing", today-1).forecast).toBeNull();
+});
+it("rejects incompatible or absent Steam currency markers", () => {
+  const unit = (currency_prefix:string, currency_suffix="") => ({currency_prefix,currency_suffix});
+  expect(matchesHistoryCurrency(unit("¥ "), "CNY")).toBe(true);
+  expect(matchesHistoryCurrency(unit("$"), "CNY")).toBe(false);
+  expect(matchesHistoryCurrency(unit("","USD"), "USD")).toBe(true);
+  expect(matchesHistoryCurrency(unit("CDN$"), "USD")).toBe(false);
+  expect(matchesHistoryCurrency(unit(""), "CNY")).toBe(false);
 });

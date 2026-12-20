@@ -175,7 +175,7 @@ fn decode_bid(raw: &UpstreamBook, id: u64, expected: &str, fetched: &str) -> Res
 
 impl Session {
     async fn call<T: serde::de::DeserializeOwned>(&mut self, request: RequestBuilder) -> Result<T,String> {
-        let token = self.token.clone().ok_or("请先在本机填入 CSQAQ 令牌")?;
+        let token = self.token.clone().ok_or("请先在设置中填入 CSQAQ 令牌")?;
         if self.blocked_until.is_some_and(|t| t > Instant::now()) {
             return Err("CSQAQ 正在限流，请稍后再刷新".into());
         }
@@ -236,7 +236,7 @@ pub async fn csqaq_quotes(csqaq: tauri::State<'_, Csqaq>, mut names:Vec<String>)
     names.sort_unstable();
     names.dedup();
     let mut session=csqaq.session.lock().await;
-    if session.token.is_none() {return Err("请先在本机填入 CSQAQ 令牌".into());}
+    if session.token.is_none() {return Err("请先在设置中填入 CSQAQ 令牌".into());}
     session.quotes.retain(|_, v|v.time.elapsed()<BATCH_TTL);
     let missing:Vec<String>=names.iter().filter(|name|!session.quotes.contains_key(*name)).cloned().collect();
     if !missing.is_empty() {
@@ -288,7 +288,7 @@ async fn quote_id(session: &mut Session, client: &Client, name: &str) -> Result<
 #[tauri::command]
 pub async fn csqaq_watch_book(csqaq: tauri::State<'_, Csqaq>, name: String) -> Result<WatchBook,String> {
     let mut session=csqaq.session.lock().await;
-    if session.token.is_none() {return Err("请先在行情大厅填入 CSQAQ 令牌".into());}
+    if session.token.is_none() {return Err("请先在设置中填入 CSQAQ 令牌".into());}
     session.books.retain(|_, v|v.time.elapsed()<BATCH_TTL);
     if let Some(cached)=session.books.get(&name) {return Ok(cached.value.clone());}
     let id=quote_id(&mut session,&csqaq.client,&name).await?;
@@ -354,7 +354,7 @@ pub async fn csqaq_chart(csqaq: tauri::State<'_, Csqaq>, name: String, platform:
         return Err("图表筛选参数无效".into());
     }
     let mut session = csqaq.session.lock().await;
-    if session.token.is_none() { return Err("请先在行情大厅填入 CSQAQ 令牌".into()); }
+    if session.token.is_none() { return Err("请先在设置中填入 CSQAQ 令牌".into()); }
     let id=quote_id(&mut session,&csqaq.client,&name).await?;
     let cache_key = (id, platform, metric.clone(), days);
     session.charts.retain(|_, entry| entry.time.elapsed() < Duration::from_secs(600));
@@ -440,7 +440,7 @@ pub struct RankingBatch {
     fetched_at: String,
 }
 
-fn rank_image(raw: Option<&str>) -> Option<String> {
+pub(crate) fn rank_image(raw: Option<&str>) -> Option<String> {
     let raw=raw?;
     if raw.len()>1800 { return None; }
     let url=reqwest::Url::parse(raw).ok()?;
@@ -490,7 +490,7 @@ fn rank_rows(mut raws: Vec<UpstreamRank>, fetched_at: &str) -> Vec<RankedItem> {
 pub async fn csqaq_ranking(csqaq: tauri::State<'_,Csqaq>, filters: RankingRequest) -> Result<RankingBatch,String> {
     let body=filters.payload()?;
     let mut session=csqaq.session.lock().await;
-    if session.token.is_none() { return Err("请先在本机填入 CSQAQ 令牌".into()); }
+    if session.token.is_none() { return Err("请先在设置中填入 CSQAQ 令牌".into()); }
     if let Some((time, previous, batch))=&session.ranking {
         if previous==&filters&&time.elapsed()<Duration::from_secs(60) { return Ok(batch.clone()); }
     }

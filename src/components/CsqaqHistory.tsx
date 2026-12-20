@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
-import { csqaqChart, fetchSteamOfficialHistory } from "../utils/tauriBridge";
+import { csqaqChart, matchesHistoryCurrency, fetchSteamOfficialHistory } from "../utils/tauriBridge";
 import { chartVenues, nearestTime, pathFor, reduceForPlot, type ChartDays, type ChartMetric,
   type ChartPlatform, type ChartSeries } from "../utils/csqaqHistory";
 import { formatMoney } from "../utils/steamFee";
@@ -12,7 +12,7 @@ const L=79, R=744, T=17, B=202;
 const date = new Intl.DateTimeFormat("zh-CN",{month:"2-digit",day:"2-digit",timeZone:"Asia/Shanghai"});
 const time = new Intl.DateTimeFormat("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Shanghai"});
 
-export function CsqaqHistory({name,label,enabled,close}: {name:string;label:string;enabled:boolean;close:()=>void}) {
+export function CsqaqHistory({name,label,enabled,close,openSettings}: {name:string;label:string;enabled:boolean;close:()=>void;openSettings:()=>void}) {
   const titleId = useId();
   const helpId = useId();
   const [days,setDays] = useState<ChartDays>(30);
@@ -48,7 +48,7 @@ export function CsqaqHistory({name,label,enabled,close}: {name:string;label:stri
               try {
                 const official = await fetchSteamOfficialHistory(730, name, days);
                 const pts = metric === "turnover_number" ? official.volume_points : official.price_points;
-                if (pts.length > 0) finalSeries = { ...series, points: pts };
+                if (pts.length > 0 && (metric === "turnover_number" || matchesHistoryCurrency(official,"CNY"))) finalSeries = { ...series, points: pts };
               } catch {
                 // Keep CSQAQ points if Steam session is not connected
               }
@@ -112,7 +112,10 @@ export function CsqaqHistory({name,label,enabled,close}: {name:string;label:stri
         <p className="mt-1 text-xs text-slate-400">CSQAQ 历史数据 · 人民币 · 北京时间</p></div>
       <button onClick={close} className={option} aria-label="关闭单品历史图">关闭图表</button>
     </div>
-    {!enabled ? <p className="rounded-md border border-amber-700/50 p-3 text-sm text-amber-100">在行情大厅启用 CSQAQ 令牌后可查看历史。本地采样仍可在饰品详情查看。</p> : <>
+    {!enabled ? <p className="rounded-md border border-amber-700/50 p-3 text-sm text-amber-100">
+      在设置中启用 CSQAQ 后可查看历史。本地采样仍可在饰品详情查看。
+      <button className="ml-2 text-sky-300 underline" aria-haspopup="dialog" onClick={openSettings}>去设置</button>
+    </p> : <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="历史指标" className="flex flex-wrap gap-1.5">
           {modes.map(([key,label])=><button key={key} className={option} aria-pressed={metric===key}

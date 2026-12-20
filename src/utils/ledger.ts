@@ -1,3 +1,4 @@
+import { calcFromBuyerPrice } from "./steamFee";
 import type { CurrencyCode, LedgerItem } from "../types";
 
 export const STEAM_WALLET_PLATFORM="Steam 社区市场（钱包）";
@@ -48,12 +49,92 @@ export function recordSale(item: LedgerItem, quantity: number, price: number, ne
 }
 
 export function realizedTotals(items: LedgerItem[]) {
-  let spent = 0;
-  let net = 0;
+  let spent = 0, gross = 0, net = 0, coveredNet = 0, units = 0, totalCost = 0;
   for (const item of items) {
-    if (isSteamWalletCost(item) || item.status !== "sold" || !item.sold_at || !item.sold_net_received) continue;
-    spent += Math.round(item.buy_price * 100) * item.quantity;
-    net += Math.round(item.sold_net_received * 100) * item.quantity;
+    if (isSteamWalletCost(item)) continue;
+    const cost = Math.round(item.buy_price * 100) * item.quantity;
+    totalCost += cost;
+    if (item.status !== "sold" || !item.sold_at || !item.sold_price || !item.sold_net_received) continue;
+    const proceeds = Math.round(item.sold_net_received * 100) * item.quantity;
+    units += item.quantity;
+    gross += Math.round(item.sold_price * 100) * item.quantity;
+    net += proceeds;
+    if (cost > 0) {
+      spent += cost;
+      coveredNet += proceeds;
+    }
   }
-  return { totalRealizedNet: net / 100, overallRatio: net ? spent / net : 0, saved: (net - spent) / 100 };
+  return { totalCost: totalCost / 100, realizedCost: spent / 100, gross: gross / 100,
+    totalRealizedNet: net / 100, overallRatio: coveredNet ? spent / coveredNet : 0, saved: (coveredNet - spent) / 100, units };
+}
+
+export function saleKey(item: LedgerItem) {
+  return item.currency + ":" + item.appid + ":" + (item.market_hash_name.trim() || item.name.trim());
+}
+
+// Old "sold" rows without a transaction date can contain estimates instead of sale prices.
+export function salesByItem(items: LedgerItem[]) {
+  const groups = new Map<string, { count: number; units: number; grossCents: number; netCents: number }>();
+  for (const item of items) {
+    if (item.status !== "sold" || !item.sold_at || !item.sold_price || !item.sold_net_received) continue;
+    const key = saleKey(item);
+    const group = groups.get(key) ?? { count: 0, units: 0, grossCents: 0, netCents: 0 };
+    group.count++;
+    group.units += item.quantity;
+    group.grossCents += Math.round(item.sold_price * 100) * item.quantity;
+    group.netCents += Math.round(item.sold_net_received * 100) * item.quantity;
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+export type SalePeriod = "全部时间" | "本月" | "近 30 天";
+
+export function salesInPeriod(rows: LedgerItem[], period: SalePeriod, now: number) {
+  const today = new Date(now);
+  const start = period === "全部时间" ? -Infinity : new Date(today.getFullYear(), today.getMonth(),
+    period === "本月" ? 1 : today.getDate() - 29).getTime();
+  return rows.filter(row => {
+    if (row.status !== "sold" || !row.sold_at) return false;
+    const sold = Date.parse(row.sold_at);
+    return sold >= start && sold <= now;
+  });
+}
+
+export function reviewSales(rows: LedgerItem[]) {
+  const totals = realizedTotals(rows);
+  let duration = 0, timedUnits = 0, comparable = 0, cost = 0, expected = 0, actual = 0;
+  for (const row of rows) {
+    if (isSteamWalletCost(row) || row.status !== "sold" || !row.sold_at || !row.sold_price || !row.sold_net_received) continue;
+    const ms = Date.parse(row.sold_at) - Date.parse(row.bought_at);
+    if (ms >= 0) {
+      duration += ms * row.quantity;
+      timedUnits += row.quantity;
+    }
+    if (!row.expected_sell_price || !row.buy_price) continue;
+    const net = calcFromBuyerPrice(row.expected_sell_price, row.publisher_rate).sellerReceives;
+    if (!net) continue;
+    cost += Math.round(row.buy_price * 100) * row.quantity;
+    expected += Math.round(net * 100) * row.quantity;
+    actual += Math.round(row.sold_net_received * 100) * row.quantity;
+    comparable += row.quantity;
+  }
+  return { ...totals, days: timedUnits ? duration / timedUnits / 86400000 : null,
+    comparison: expected && actual && cost ? { units: comparable, expected: cost / expected, actual: cost / actual } : null };
+}
+
+export function groupSales(rows: LedgerItem[], by: "按平台" | "按饰品") {
+  const groups = new Map<string, LedgerItem[]>();
+  for (const row of rows) {
+    const key = by === "按平台" ? (row.platform === "网易 BUFF" ? "BUFF" : row.platform) : saleKey(row);
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return Array.from(groups, ([key, sales]) => ({
+    key, hash: by === "按饰品" ? sales[0].market_hash_name : "",
+    label: by === "按平台" ? key : sales[0].name || sales[0].market_hash_name,
+    ...reviewSales(sales),
+  })).filter(group => group.units > 0)
+    .sort((a,b) => (a.overallRatio || Infinity) - (b.overallRatio || Infinity) || b.units - a.units);
 }

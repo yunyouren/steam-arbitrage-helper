@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { browseMarket, compare, weekScenarios, type MarketRow, type Pair } from "./market";
+import { browseMarket, compare, type MarketRow, type Pair } from "./market";
 import { nearestSample, rememberScan, samplesInRange } from "./marketTrend";
 
 const now=Date.parse("2026-12-15T10:00:00Z");
@@ -15,15 +15,6 @@ it("combines budget, volume and fresh-only filters without treating missing volu
   expect(browseMarket(rows,{...options,maxBuy:80,minVolume:10,onlyFresh:true}).map(i=>i.name)).toEqual(["A"]);
   expect(browseMarket(rows,{...options,sort:"volume"}).map(i=>i.name).slice(0,2)).toEqual(["B","A"]);
   expect(browseMarket(rows,{...options,onlyTarget:true}).map(i=>i.name)).toEqual(["C","A"]);
-});
-it("projects each scenario from the same buy cost through the Steam fee calculation",()=>{
-  const values=weekScenarios(78,115,10);
-  expect(values.map(x=>x.sale)).toEqual([103.5,115,126.5]);
-  expect(values[1]).toMatchObject({net:100,ratio:.78});
-  expect(values[0].ratio).toBeGreaterThan(.78);
-  expect(values[2].ratio).toBeLessThan(.78);
-  expect(weekScenarios(78,115,-1)).toEqual([]);
-  expect(weekScenarios(78,115,100)[0].ratio).toBeNull();
 });
 it("uses new real observations only, keeps currencies separate and filters timeline ranges",()=>{
   const one=rememberScan({},"CNY:A",row("A",78,20).pair,now);

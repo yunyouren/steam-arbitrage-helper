@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-import { approvedItemImage, itemArt } from "./itemArt";
+import { approvedItemImage, itemArt, thumbnailSources } from "./itemArt";
 import { cases } from "./market";
+import { popularCases } from "./watch";
 
 const example="https://g.fp.ps.netease.com/market/file/5aa0ac456f0494e747d9f03cu1SihtdK";
 it("preserves real provider images and provides images for all 12 stock cases",()=>{
@@ -12,6 +13,17 @@ it("preserves real provider images and provides images for all 12 stock cases",(
     expect(art?.thumb).toMatch(/^https:\/\/community\.akamai\.steamstatic\.com\/economy\/image\//);
     expect(art?.full).toContain("/economy/image/");
   }
+});
+it("has a distinct Steam fallback for every quick-add case without an inventory image",()=>{
+  const thumbs = new Set<string>();
+  for (const name of popularCases) {
+    const art = itemArt(name, null);
+    expect(art, name).not.toBeNull();
+    expect(art?.thumb, name).toContain("steamstatic.com/economy/image/");
+    if (art) thumbs.add(art.thumb);
+  }
+  expect(thumbs.size).toBe(popularCases.length);
+  expect(itemArt("Snakebite Case", example)?.thumb).toBe(example);
 });
 it("rejects unapproved hosts, schemes, path and inline image data",()=>{
   for(const bad of [
@@ -29,4 +41,13 @@ it("rejects unapproved hosts, schemes, path and inline image data",()=>{
   ]) expect(approvedItemImage(bad)).toBeNull();
   expect(itemArt("Unknown skin","https://other.example/image")).toBeNull();
   expect(itemArt("Revolution Case","https://other.example/image")?.thumb).toContain("steamstatic.com");
+});
+
+it("uses verified thumbnail sources in order and never mixes games or accepts arbitrary hosts",()=>{
+  const list = thumbnailSources("Snakebite Case",730,example,"https://invalid.com/image");
+  expect(list[0]).toBe(example);
+  expect(list[1]).toContain("community.akamai.steamstatic.com");
+  expect(list[2]).toContain("community.fastly.steamstatic.com");
+  expect(thumbnailSources("Snakebite Case",440)).toEqual([]);
+  expect(thumbnailSources("Unknown",730,null,example)).toEqual([example]);
 });

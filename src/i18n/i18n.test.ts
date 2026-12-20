@@ -17,6 +17,12 @@ describe("Multi-language i18n translator (zh-CN / zh-TW / en)", () => {
     expect(translateText("一键安装已选 (5)", "en")).toBe("Batch Install (5)");
     expect(translateText("剩余 6天 12小时 30分", "en")).toBe("6d 12h 30m left");
     expect(translateText("生成第 7 天预测", "en")).toBe("Generate Day-7 Forecast");
-    expect(translateText("分析近 30 天风险", "en")).toBe("Analyze 30d Risk");
+    expect(translateText("近期挂牌风险", "en")).toBe("Recent listing risk");
+    expect(translateText("已出售与复盘", "en")).toBe("Sales & Review");
+    expect(translateText("行情来源", "en")).toBe("Price sources");
+    expect(translateText("监控与通知", "zh-TW")).toBe("監控與通知");
+    expect(translateText("每 15 分钟", "en")).toBe("Every 15 min");
+    expect(translateText("验证 CNY 求购", "en")).toBe("Check CNY bids");
+    expect(translateText("待补行情", "zh-TW")).toBe("待補行情");
   });
 });

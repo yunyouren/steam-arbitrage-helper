@@ -53,6 +53,12 @@ pub struct SteamHistoryClient {
     last_request: Mutex<Option<Instant>>,
 }
 
+impl SteamHistoryClient {
+    pub(crate) fn market_session(&self) -> Option<HeaderValue> {
+        self.webview_cookie.lock().ok()?.clone()
+    }
+}
+
 impl Default for SteamHistoryClient {
     fn default() -> Self {
         let http = reqwest::Client::builder()
@@ -268,7 +274,7 @@ pub async fn cmd_open_steam_login_window(app: AppHandle) -> Result<(), String> {
     }
     let url = tauri::Url::parse(STEAM_LOGIN_URL).map_err(|e| e.to_string())?;
     let win = WebviewWindowBuilder::new(&app, STEAM_AUTH_LABEL, WebviewUrl::External(url))
-        .title("登录 Steam（仅用于读取官方市场历史，不保存密码）")
+        .title("登录 Steam（只读市场历史、订单簿和库存，不保存密码）")
         .inner_size(960.0, 720.0)
         .center()
         .build()

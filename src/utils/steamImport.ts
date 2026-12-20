@@ -2,7 +2,7 @@ import type { CurrencyCode, LedgerItem } from "../types";
 import { STEAM_WALLET_PLATFORM } from "./ledger";
 
 export interface InventoryAsset {id:string;name:string;zh_name?:string|null;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
-export interface InventoryBatch {items:InventoryAsset[];next:string|null;total:number|null;skipped:number}
+export interface InventoryBatch {protected_incomplete?:boolean;items:InventoryAsset[];next:string|null;total:number|null;skipped:number}
 export interface InventoryGroup {name:string;zh_name?:string|null;quantity:number;marketable:boolean;trade_protected?:boolean;unlock_at?:string|null;unlock_hint?:string|null;icon_url?:string|null;rarity_color?:string|null}
 export function steamId(value:string):string {
   const text=value.trim();

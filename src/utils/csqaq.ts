@@ -12,7 +12,15 @@ export interface WatchBook {
   name: string; source_at: string|null; quotes: CsqaqQuote; bid: SteamBid|null;
   steam_listing: number|null; steam_volume: number|null;
 }
-export interface SteamBid { price:number; quantity:number|null; fetched_at:string; source_at:string|null }
+export function directBid(book:import("../types").SteamOrderBook|null|undefined,currency:CurrencyCode,now:number):SteamBid|null {
+  if (!book || book.currency !== (currency==="CNY"?23:1) || !(book.buy_total>0)
+    || !Number.isSafeInteger(book.bid_cents) || book.bid_cents<=0
+    || (book.quantity!==null && !(book.quantity>0))) return null;
+  return currentBid({directCurrency:currency,price:book.bid_cents/100,quantity:book.quantity,
+    fetched_at:book.fetched_at,source_at:book.fetched_at},currency,now);
+}
+
+export interface SteamBid { directCurrency?:CurrencyCode; price:number; quantity:number|null; fetched_at:string; source_at:string|null }
 
 export function blendCsqaq(auto:CsqaqQuote|undefined, manual:DomesticPrices|undefined, now:number):DomesticPrices {
   const offer=(platform:"BUFF"|"悠悠有品",price:number|null,quantity:number|null):Offer|undefined=>
@@ -26,7 +34,8 @@ export function blendCsqaq(auto:CsqaqQuote|undefined, manual:DomesticPrices|unde
 }
 
 export function currentBid(bid:SteamBid|undefined|null,currency:CurrencyCode,now:number) {
-  if(currency!=="CNY" || !bid || !Number.isFinite(bid.price) || bid.price<=0 || bid.quantity===0 ||
+  if((bid?.directCurrency??"CNY")!==currency || !bid || !Number.isFinite(bid.price) || bid.price<=0 ||
+     (bid.quantity!==null && (!Number.isSafeInteger(bid.quantity) || bid.quantity<=0)) ||
      providerFreshness(bid.fetched_at,bid.source_at,now)!=="fresh")return null;
   return bid;
 }

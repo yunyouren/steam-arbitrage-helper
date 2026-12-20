@@ -1,6 +1,8 @@
-import { useId,useRef,useState } from "react";
+import { useEffect,useId,useRef,useState } from "react";
 import { ImageOff, Maximize2 } from "lucide-react";
-import type { ItemArt } from "../utils/itemArt";
+import { type ItemArt, thumbnailSources } from "../utils/itemArt";
+import { readThumbnail, saveThumbnail, loadThumbnail, onThumbnail } from "../utils/thumbCache";
+import { isTauriRuntime } from "../utils/tauriBridge";
 
 const frame = "relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-slate-950/70";
 
@@ -10,17 +12,56 @@ function Placeholder({small=false}: {small?:boolean}) {
   </span>;
 }
 
-function Thumb({source}: {source:ItemArt}) {
-  const [failed,setFailed]=useState(false);
-  return <span className={frame+" h-11 w-14"}>
-    {failed?<Placeholder small/>:<img src={source.thumb} alt="" aria-hidden="true"
-      loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={()=>setFailed(true)}
-      className="max-h-full max-w-full object-contain p-0.5"/>}
+function Thumb({name,appid,url,cache}: {name:string;appid:number;url?:string;cache:boolean}) {
+  const key = appid+":"+name;
+  const [saved,setSaved] = useState(()=>readThumbnail(key));
+  const sources = thumbnailSources(name,appid,url,saved?.url);
+  const [index,setIndex] = useState(0);
+  const [data,setData] = useState(saved?.data);
+  const [fallback,setFallback] = useState(false);
+  const frameRef = useRef<HTMLSpanElement>(null);
+  const src = sources[index];
+  const local = cache && isTauriRuntime();
+  useEffect(()=>{
+    if (src) return;
+    return onThumbnail(key,()=>{
+      const next = readThumbnail(key);
+      if (!next || (!next.data && next.url===saved?.url)) return;
+      setSaved(next);
+      setData(next.data);
+      setIndex(0);
+      setFallback(false);
+    });
+  },[key,src,saved]);
+  useEffect(()=>{
+    if (!src || !local || fallback || (data && saved?.fresh && saved.url===src)) return;
+    let active=true;
+    const observer = new IntersectionObserver(entries=>{
+      if (!entries.some(e=>e.isIntersecting)) return;
+      observer.disconnect();
+      loadThumbnail(src).then(value=>{
+        saveThumbnail(key,src,value);
+        if(active) setData(value);
+      }).catch(()=>{
+        if(active) setFallback(true);
+      });
+    },{rootMargin:"180px"});
+    observer.observe(frameRef.current!);
+    return ()=>{active=false; observer.disconnect();};
+  },[key,src,local,fallback,saved]);
+  const image = local && !fallback ? data : !local && index===0 && data && saved?.url===src ? data : src;
+  return <span ref={frameRef} className={frame+" h-11 w-14"}>
+    {image ? <img src={image} alt="" aria-hidden="true" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onLoad={()=>{if(image===src)saveThumbnail(key,src);}}
+      onError={()=>{
+        if (image===data) {setData(undefined);setFallback(true);}
+        else {setIndex(i=>i+1);setFallback(false);}
+      }} className="max-h-full max-w-full object-contain p-0.5"/> : !src && <Placeholder small/>}
   </span>;
 }
 
-export function ItemThumbnail({source}:{source:ItemArt|null}) {
-  return source?<Thumb key={source.thumb} source={source}/>:<span className={frame+" h-11 w-14"}><Placeholder small/></span>;
+export function ItemThumbnail({source,name,appid=730,cache=true}:{source:ItemArt|null;name:string;appid?:number;cache?:boolean}) {
+  return <Thumb key={appid+":"+name+":"+source?.thumb} name={name} appid={appid} url={source?.thumb} cache={cache}/>;
 }
 
 function Preview({name,source,compact}:{name:string;source:ItemArt;compact:boolean}) {

@@ -5,6 +5,7 @@ import type {
   ExtensionPackage,
   LedgerItem,
   MarketPriceResult,
+  SteamOrderBook,
   SteamEnvironmentInfo,
   SteamExtensionInfo,
 } from "../types";
@@ -37,6 +38,9 @@ export async function saveAppState(data: AppStateData): Promise<void> {
   localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
 }
 
+export const ledgerBackups = () => invoke<string[]>("ledger_backups");
+export const readLedgerBackup = (name:string) => invoke<LedgerItem[]>("read_ledger_backup",{name});
+
 export async function exportIcsReminders(items: LedgerItem[]): Promise<string> {
   if (isTauriRuntime()) {
     return invoke<string>("export_ics_reminders", { items });
@@ -44,11 +48,16 @@ export async function exportIcsReminders(items: LedgerItem[]): Promise<string> {
   throw new Error("请在桌面客户端中导出 .ics 日历提醒文件");
 }
 
+export function fetchSteamOrderBook(appid: number, marketHashName: string) {
+  return invoke<SteamOrderBook>("fetch_steam_order_book", { appid, marketHashName });
+}
+
 export async function fetchSteamMarketPrice(
   appid: number,
   marketHashName: string,
   currency: "CNY" | "USD",
-  forceRefresh = false
+  forceRefresh = false,
+  withBook = false
 ): Promise<MarketPriceResult> {
   const currencyCode = currency === "CNY" ? 23 : 1;
   if (isTauriRuntime()) {
@@ -56,7 +65,7 @@ export async function fetchSteamMarketPrice(
       appid,
       marketHashName,
       currency: currencyCode,
-      forceRefresh,
+      forceRefresh, withBook,
     });
   }
   throw new Error("浏览器预览模式受 CORS 限制，请在 Tauri 桌面客户端中一键拉取 Steam 实时价格");
@@ -156,6 +165,14 @@ export interface CsqaqCredentialStatus {
   can_remember: boolean;
   storage_error: string | null;
 }
+export const csqaqLinks = {
+  site: "https://csqaq.com/",
+  guide: "https://docs.csqaq.com/doc-4588854",
+} as const;
+export function openCsqaqPage(page: keyof typeof csqaqLinks) {
+  return invoke<void>("cmd_open_csqaq_page", {url: csqaqLinks[page]});
+}
+
 export function csqaqSetToken(token: string|null, remember = true) {
   if(!isTauriRuntime()) return Promise.reject(new Error("请在 Windows 桌面版填写 CSQAQ 令牌"));
   return invoke<CsqaqCredentialStatus>("csqaq_set_token",{token,remember});
@@ -230,6 +247,12 @@ export function steamHistoryStatus(): Promise<SteamHistoryStatus> {
   return invoke<SteamHistoryStatus>("cmd_steam_history_status");
 }
 
+export function matchesHistoryCurrency(data: Pick<SteamOfficialHistory, "currency_prefix" | "currency_suffix">,
+  currency: "CNY" | "USD") {
+  const unit = (data.currency_prefix + data.currency_suffix).replace(/\s/g, "").toUpperCase();
+  return currency === "CNY" ? /^(?:CNY|RMB|CN[¥￥]|[¥￥])$/.test(unit) : /^(?:USD|US\$|\$)$/.test(unit);
+}
+
 export function fetchSteamOfficialHistory(
   appid: number,
   marketHashName: string,
@@ -251,4 +274,8 @@ export function sendDesktopNotification(title: string, body: string): Promise<vo
     new Notification(title, { body });
   }
   return Promise.resolve();
+}
+
+export function fetchItemThumbnail(url: string) {
+  return invoke<number[]>("item_thumbnail", {url});
 }

@@ -95,6 +95,7 @@ pub struct InventoryBatch {
     next: Option<String>,
     total: Option<u32>,
     skipped: usize,
+    protected_incomplete: bool,
 }
 
 fn numeric(value: &str, max_len: usize) -> bool {
@@ -228,7 +229,7 @@ fn decode(raw: RawInventory, previous: Option<&str>, expected_context: &str) -> 
         raw.last_assetid.and_then(|v| if let Some(s)=v.as_str(){Some(s.to_owned())}else{v.as_u64().map(|n|n.to_string())})
             .filter(|s|numeric(s,20)&&Some(s.as_str())!=previous)
     }else{None};
-    Ok(InventoryBatch{items,next,total:raw.total_inventory_count,skipped})
+    Ok(InventoryBatch{items,next,total:raw.total_inventory_count,skipped,protected_incomplete:false})
 }
 
 #[tauri::command]
@@ -323,6 +324,7 @@ async fn fetch_authed_context(
                 next: None,
                 total: Some(0),
                 skipped: 0,
+                protected_incomplete: false,
             }))
         };
     }
@@ -358,6 +360,7 @@ pub async fn steam_my_cs2_inventory(
 
     // On the first page, fetch all pages of context 16 (CS2 7-day Trade Protected items)
     // up to 5 pages so 100+ stacked cases never hide other protected items behind pagination.
+    let mut protected_incomplete = cursor.is_none();
     let mut protected_items = Vec::new();
     let mut protected_total: Option<u32> = None;
     let mut protected_skipped: usize = 0;
@@ -384,6 +387,7 @@ pub async fn steam_my_cs2_inventory(
             }
             protected_skipped += batch.skipped;
             protected_items.append(&mut batch.items);
+            protected_incomplete = batch.next.is_some();
             if batch.next.is_none() || protected_items.len() >= 2000 {
                 break;
             }
@@ -391,7 +395,7 @@ pub async fn steam_my_cs2_inventory(
         }
     }
 
-    let main_batch = fetch_authed_context(
+    let mut main_batch = fetch_authed_context(
         &inventory.client,
         &cookie,
         &steam_id,
@@ -405,7 +409,9 @@ pub async fn steam_my_cs2_inventory(
         next: None,
         total: Some(0),
         skipped: 0,
+        protected_incomplete: false,
     });
+    main_batch.protected_incomplete = protected_incomplete;
 
     if !protected_items.is_empty() || protected_total.is_some() {
         let mut items = Vec::with_capacity(protected_items.len() + main_batch.items.len());
@@ -422,6 +428,7 @@ pub async fn steam_my_cs2_inventory(
             next: main_batch.next,
             total,
             skipped: protected_skipped + main_batch.skipped,
+            protected_incomplete,
         })
     } else {
         Ok(main_batch)

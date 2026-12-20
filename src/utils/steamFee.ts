@@ -116,3 +116,10 @@ export function formatMoney(value: number, currency: "CNY" | "USD" = "CNY"): str
   const sym = currency === "CNY" ? "¥" : "$";
   return `${sym}${value.toFixed(2)}`;
 }
+
+// Round required proceeds up to a full cent before applying the two stepped fees.
+export function targetListingPrice(cost: number, target: number, rate: number) {
+  if (!(cost > 0 && target > 0) || !Number.isFinite(cost / target)) return 0;
+  const cents = Math.ceil(Math.round(cost * 100) / target - 1e-9);
+  return calcFromSellerReceives(cents / 100, rate).buyerPays;
+}
